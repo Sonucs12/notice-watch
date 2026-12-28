@@ -3,17 +3,17 @@
 Watches web pages and sends a **Telegram message** when a new notice or circular link appears.
 Made to catch athlete registration notices (Bihar sports and the Athletics Federation of India), but it works for any page.
 
-It runs free on GitHub Actions every 10 minutes. No server, standard library Python only.
+It runs free on GitHub Actions. A run starts every 5 minutes and stays alive for about 4.5 minutes: it answers Telegram messages within seconds and checks the pages every minute. No server, standard library Python only.
 
 ## For the person who wants the alerts
 
 1. Open Telegram and find the bot **@watchmbot**.
 2. Send `/start`.
-3. Within about 10 minutes the bot replies "You are subscribed". After that every new notice arrives as a message.
+3. The bot replies "You are subscribed" within seconds (in rare cases up to about 5 minutes, if GitHub starts the next run late). After that every new notice arrives as a message.
 
 Commands: `/start` (get notices), `/stop`, `/sites` (pages being watched), `/help`.
 
-The bot shows an intro and a command menu before Start is pressed. The confirmation after Start can take up to 10 minutes, because the checker runs on a 10 minute schedule and reads new messages at the start of each run.
+The bot shows an intro and a command menu before Start is pressed.
 
 ## Pages being watched
 
@@ -36,7 +36,7 @@ Edit `sites.json`. Each page needs an `id`, a `name` and a `url`.
 
 ## Notes
 
-- GitHub can run the schedule several minutes late. Messages are not instant, usually within 10 to 20 minutes.
+- GitHub's schedule cannot go faster than every 5 minutes and can start late, so there can be short gaps with nobody listening. Normally a new notice arrives within about 1 to 2 minutes.
 - If a page changes its layout and many links look new at once, you get a single "layout changed" message instead of a flood.
 - If a site cannot be reached for about 4 hours, you get one warning.
 - A small commit is made once a day so GitHub does not pause the schedule for inactivity.

@@ -19,7 +19,8 @@ class FakeTelegram:
     def __init__(self, updates=None):
         self.sent, self._updates = [], updates or []
 
-    def updates(self, offset):
+    def updates(self, offset, wait=0):
+        self.waits = getattr(self, "waits", []) + [wait]
         return [u for u in self._updates if u["update_id"] >= offset]
 
     def send(self, chat, text):
@@ -99,6 +100,36 @@ class Flow(unittest.TestCase):
         self.assertEqual(tg.calls, ["setMyDescription", "setMyShortDescription", "setMyCommands"])
         self.assertLessEqual(len(watch.PROFILE["description"]), 512)
         self.assertLessEqual(len(watch.PROFILE["short_description"]), 120)
+
+    def test_serve_checks_every_minute_and_listens(self):
+        state = {"offset": 0, "chats": [5], "seen": {}, "fails": {}, "day": ""}
+        tg = FakeTelegram()
+        now = [0.0]
+        saves = []
+        checks = []
+        real = watch.check_all
+
+        def counting(tg_, st, sites, today):
+            checks.append(now[0])
+            if len(checks) == 2:
+                self.pages["a"]["https://s/9"] = "Late notice"
+            return real(tg_, st, sites, today)
+        watch.check_all = counting
+        orig_updates = tg.updates
+
+        def ticking(offset, wait=0):
+            now[0] += wait or 1          # a long poll takes up to `wait` seconds
+            return orig_updates(offset, wait)
+        tg.updates = ticking
+        try:
+            watch.serve(tg, state, self.sites, 270, 60, lambda: "d", saves.append, clock=lambda: now[0])
+        finally:
+            watch.check_all = real
+        self.assertEqual(checks[:3], [0.0, 60.0, 120.0])      # a check every minute
+        self.assertTrue(all(w <= 20 for w in tg.waits))        # long polling, never blocks long
+        self.assertTrue(any("Late notice" in text for _, text in tg.sent))
+        self.assertLess(now[0], 275)                           # ends in time for the next scheduled run
+        self.assertTrue(saves)
 
     def test_start_and_stop(self):
         state = {"offset": 0, "chats": [], "seen": {}, "fails": {}, "day": ""}

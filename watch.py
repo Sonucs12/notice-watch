@@ -11,6 +11,7 @@ import os
 import re
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -158,8 +159,9 @@ class Telegram:
                     return False
         return True
 
-    def updates(self, offset):
-        res = self.call("getUpdates", offset=offset, timeout=0, allowed_updates=["message"])
+    def updates(self, offset, wait=0):
+        """wait > 0 holds the request open until a message arrives (long polling)."""
+        res = self.call("getUpdates", offset=offset, timeout=wait, allowed_updates=["message"])
         return res.get("result", []) if res.get("ok") else []
 
 
@@ -167,7 +169,7 @@ PROFILE = {
     "description": (
         "Get a Telegram alert whenever a new notice, circular or registration appears on the Bihar sports "
         "and Athletics Federation of India websites, so you never miss an athlete registration.\n\n"
-        "Press START to subscribe. I check the pages every 10 minutes and confirm your Start within a few minutes.\n\n"
+        "Press START to subscribe. I check the pages every minute and reply to Start within seconds.\n\n"
         "Commands: /start /stop /sites /help"
     ),
     "short_description": "Alerts for new Bihar sports and athletics notices and registrations.",
@@ -183,7 +185,7 @@ HELP = (
     "<b>What I do</b>\n"
     "I watch official sports pages and message you here when a new notice, circular or registration link appears.\n\n"
     "<b>How it works</b>\n"
-    "• I check the pages every 10 minutes\n"
+    "• I check the pages every minute\n"
     "• You get one message per page with a tappable link\n"
     "• I only report links that are new after you subscribed\n\n"
     "<b>Commands</b>\n"
@@ -214,8 +216,8 @@ def sites_text(sites):
     return "\n".join(f"• <a href=\"{html.escape(s['url'], quote=True)}\">{html.escape(s['name'])}</a>" for s in sites)
 
 
-def handle_commands(tg, state, sites):
-    for upd in tg.updates(state["offset"]):
+def handle_commands(tg, state, sites, wait=0):
+    for upd in tg.updates(state["offset"], wait):
         state["offset"] = max(state["offset"], upd["update_id"] + 1)
         msg = upd.get("message") or {}
         chat = (msg.get("chat") or {}).get("id")
@@ -262,9 +264,8 @@ def notice_text(site, new):
     return "\n".join(lines)
 
 
-def run(tg, state, sites, today):
-    ensure_profile(tg, state)
-    handle_commands(tg, state, sites)
+def check_all(tg, state, sites, today):
+    """Looks at every page once and tells the subscribers about new links. Returns the number of messages."""
     outbox = []
     for site in sites:
         sid = site["id"]
@@ -274,7 +275,7 @@ def run(tg, state, sites, today):
             state["fails"][sid] = state["fails"].get(sid, 0) + 1
             print(f"[{sid}] failed: {err}", file=sys.stderr)
             if state["fails"][sid] == FAIL_ALERT:
-                outbox.append(f"⚠️ I cannot read <b>{html.escape(site['name'])}</b> for several hours. The site may be down or may have blocked me.")
+                outbox.append(f"⚠️ I cannot read <b>{html.escape(site['name'])}</b> for a long time. The site may be down or may have blocked me.")
             continue
         if new is None:
             print(f"[{sid}] first look, remembered the current links")
@@ -292,13 +293,43 @@ def run(tg, state, sites, today):
     return len(outbox)
 
 
+def run(tg, state, sites, today):
+    """One pass: answer waiting messages, then check the pages."""
+    ensure_profile(tg, state)
+    handle_commands(tg, state, sites)
+    return check_all(tg, state, sites, today)
+
+
+def serve(tg, state, sites, seconds, check_every, today, save, clock=time.monotonic):
+    """Stays alive for `seconds`: replies to Telegram within a second or two and checks the pages every `check_every` seconds."""
+    end = clock() + seconds
+    next_check = clock()
+    ensure_profile(tg, state)
+    sent = 0
+    while True:
+        remaining = end - clock()
+        if remaining <= 0:
+            break
+        if clock() >= next_check and remaining > 5:
+            sent += check_all(tg, state, sites, today())
+            next_check = clock() + check_every
+        handle_commands(tg, state, sites, wait=int(min(20, max(0, end - clock() - 1))))
+        save(state)
+    return sent
+
+
 def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         sys.exit("TELEGRAM_BOT_TOKEN is not set")
     sites = json.loads(SITES_FILE.read_text("utf-8"))
     state = load_state()
-    count = run(Telegram(token), state, sites, datetime.date.today().isoformat())
+    live = int(os.environ.get("LIVE_SECONDS", "0") or 0)
+    if live > 0:
+        count = serve(Telegram(token), state, sites, live, int(os.environ.get("CHECK_EVERY", "60")),
+                      lambda: datetime.date.today().isoformat(), lambda st: save_state(st))
+    else:
+        count = run(Telegram(token), state, sites, datetime.date.today().isoformat())
     save_state(state)
     print(f"done, {count} message(s), {len(state['chats'])} subscriber(s)")
 

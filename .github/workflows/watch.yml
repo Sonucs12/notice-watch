@@ -2,7 +2,7 @@ name: Watch notices
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -15,7 +15,7 @@ permissions:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,6 +25,8 @@ jobs:
         run: python watch.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          LIVE_SECONDS: "270"   # stay alive 4.5 minutes: instant replies, a check every minute
+          CHECK_EVERY: "60"
       - name: Save what has been seen
         run: |
           git config user.name "notice-watch"
