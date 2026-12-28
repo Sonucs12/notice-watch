@@ -11,7 +11,9 @@ It runs free on GitHub Actions every 10 minutes. No server, standard library Pyt
 2. Send `/start`.
 3. Within about 10 minutes the bot replies "You are subscribed". After that every new notice arrives as a message.
 
-Commands: `/start` (get notices), `/stop`, `/sites` (pages being watched).
+Commands: `/start` (get notices), `/stop`, `/sites` (pages being watched), `/help`.
+
+The bot shows an intro and a command menu before Start is pressed. The confirmation after Start can take up to 10 minutes, because the checker runs on a 10 minute schedule and reads new messages at the start of each run.
 
 ## Pages being watched
 

@@ -26,6 +26,10 @@ class FakeTelegram:
         self.sent.append((chat, text))
         return True
 
+    def call(self, method, **params):
+        self.calls = getattr(self, "calls", []) + [method]
+        return {"ok": True}
+
 
 class Links(unittest.TestCase):
     def test_extract(self):
@@ -87,6 +91,15 @@ class Flow(unittest.TestCase):
             watch.run(tg, state, self.sites, "d")
         self.assertEqual(len(tg.sent), 1)
 
+    def test_profile_is_set_once(self):
+        state = {"offset": 0, "chats": [], "seen": {}, "fails": {}, "day": ""}
+        tg = FakeTelegram()
+        watch.run(tg, state, self.sites, "d")
+        watch.run(tg, state, self.sites, "d")
+        self.assertEqual(tg.calls, ["setMyDescription", "setMyShortDescription", "setMyCommands"])
+        self.assertLessEqual(len(watch.PROFILE["description"]), 512)
+        self.assertLessEqual(len(watch.PROFILE["short_description"]), 120)
+
     def test_start_and_stop(self):
         state = {"offset": 0, "chats": [], "seen": {}, "fails": {}, "day": ""}
         ups = [
@@ -98,6 +111,7 @@ class Flow(unittest.TestCase):
         tg = FakeTelegram(ups)
         watch.handle_commands(tg, state, self.sites)
         self.assertEqual(state["chats"], [79])
+        self.assertTrue(any("/stop" in text and "Commands" in text for _, text in tg.sent))
         self.assertEqual(state["offset"], 14)
 
 
