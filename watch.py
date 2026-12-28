@@ -127,7 +127,8 @@ def load_state():
 
 
 def save_state(state):
-    text = json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    saved = {k: v for k, v in state.items() if k != "last_check"}  # in memory only, or every run would make a commit
+    text = json.dumps(saved, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     if not STATE_FILE.exists() or STATE_FILE.read_text("utf-8") != text:
         STATE_FILE.write_text(text, "utf-8")
@@ -167,16 +168,18 @@ class Telegram:
 
 PROFILE = {
     "description": (
-        "Get a Telegram alert whenever a new notice, circular or registration appears on the Bihar sports "
-        "and Athletics Federation of India websites, so you never miss an athlete registration.\n\n"
-        "Press START to subscribe. I check the pages every minute and reply to Start within seconds.\n\n"
-        "Commands: /start /stop /sites /help"
+        "Get an alert here when a new notice, circular or registration appears on the Bihar sports and "
+        "Athletics Federation of India websites.\n\n"
+        "1. Press START. I reply within seconds (no reply in 5 minutes? press Start again).\n"
+        "2. Then wait. You get a message only when something NEW is published, usually 1 to 2 minutes after it appears.\n\n"
+        "/status shows that I am running."
     ),
-    "short_description": "Alerts for new Bihar sports and athletics notices and registrations.",
+    "short_description": "Alerts for new Bihar sports and athletics notices. Press Start, then wait.",
     "commands": [
-        {"command": "start", "description": "Subscribe to notice alerts"},
-        {"command": "stop", "description": "Stop alerts"},
+        {"command": "start", "description": "Subscribe (I reply in seconds)"},
+        {"command": "status", "description": "Is the bot running? Last check time"},
         {"command": "sites", "description": "Pages I am watching"},
+        {"command": "stop", "description": "Stop alerts"},
         {"command": "help", "description": "How this bot works"},
     ],
 }
@@ -184,14 +187,16 @@ PROFILE = {
 HELP = (
     "<b>What I do</b>\n"
     "I watch official sports pages and message you here when a new notice, circular or registration link appears.\n\n"
-    "<b>How it works</b>\n"
-    "• I check the pages every minute\n"
-    "• You get one message per page with a tappable link\n"
-    "• I only report links that are new after you subscribed\n\n"
+    "<b>What to expect (timing)</b>\n"
+    "• <b>Right now:</b> I reply to your commands within seconds. If I am silent for 5 minutes, send the command again.\n"
+    "• <b>Pages:</b> I check them every minute.\n"
+    "• <b>New notice:</b> you get it usually 1 to 2 minutes after it appears on the website, sometimes up to 10 minutes.\n"
+    "• <b>No messages?</b> That is normal. I only message when something NEW is published. Old notices are not repeated.\n\n"
     "<b>Commands</b>\n"
     "/start - subscribe to alerts\n"
-    "/stop - stop alerts\n"
+    "/status - is the bot running, and when it last checked\n"
     "/sites - pages I am watching\n"
+    "/stop - stop alerts\n"
     "/help - show this message"
 )
 
@@ -216,6 +221,19 @@ def sites_text(sites):
     return "\n".join(f"• <a href=\"{html.escape(s['url'], quote=True)}\">{html.escape(s['name'])}</a>" for s in sites)
 
 
+def status_text(state, sites, chat):
+    when = state.get("last_check")
+    if when:
+        mins = max(0, int((time.time() - when) // 60))
+        last = "just now" if mins == 0 else f"{mins} minute{'s' if mins != 1 else ''} ago"
+    else:
+        last = "not yet"
+    mine = "subscribed ✅" if chat in state["chats"] else "not subscribed (send /start)"
+    return (f"<b>Bot is running</b> ✅\nLast check of the pages: {last}\nPages watched: {len(sites)}\n"
+            f"Subscribers: {len(state['chats'])}\nYou: {mine}\n\n"
+            "If the last check is more than 10 minutes ago, wait a few minutes: the checker restarts itself every 5 minutes.")
+
+
 def handle_commands(tg, state, sites, wait=0):
     for upd in tg.updates(state["offset"], wait):
         state["offset"] = max(state["offset"], upd["update_id"] + 1)
@@ -231,9 +249,11 @@ def handle_commands(tg, state, sites, wait=0):
             tg.send(chat, "✅ <b>You are subscribed.</b>\n\n" + HELP + "\n\n<b>Pages I watch</b>\n" + sites_text(sites))
         elif cmd in ("/stop", "/unsubscribe"):
             state["chats"] = [c for c in state["chats"] if c != chat]
-            tg.send(chat, "Stopped. Send /start to get notices again.")
+            tg.send(chat, "Stopped. You will get no more messages. Send /start any time to turn alerts on again (I reply within seconds).")
         elif cmd == "/sites":
-            tg.send(chat, "<b>Pages I watch</b>\n" + sites_text(sites))
+            tg.send(chat, "<b>Pages I watch</b> (checked every minute)\n" + sites_text(sites))
+        elif cmd == "/status":
+            tg.send(chat, status_text(state, sites, chat))
         else:
             tg.send(chat, HELP)
 
@@ -289,6 +309,7 @@ def check_all(tg, state, sites, today):
         for chat in list(state["chats"]):
             if not tg.send(chat, text):
                 state["chats"].remove(chat)
+    state["last_check"] = time.time()
     state["day"] = today  # one small commit a day keeps the schedule from being paused for inactivity
     return len(outbox)
 

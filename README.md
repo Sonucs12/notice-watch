@@ -11,7 +11,7 @@ It runs free on GitHub Actions. A run starts every 5 minutes and stays alive for
 2. Send `/start`.
 3. The bot replies "You are subscribed" within seconds (in rare cases up to about 5 minutes, if GitHub starts the next run late). After that every new notice arrives as a message.
 
-Commands: `/start` (get notices), `/stop`, `/sites` (pages being watched), `/help`.
+Commands: `/start` (get notices), `/status` (is it running, when it last checked), `/sites` (pages being watched), `/stop`, `/help`.
 
 The bot shows an intro and a command menu before Start is pressed.
 

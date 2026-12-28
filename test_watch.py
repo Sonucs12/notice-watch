@@ -131,6 +131,31 @@ class Flow(unittest.TestCase):
         self.assertLess(now[0], 275)                           # ends in time for the next scheduled run
         self.assertTrue(saves)
 
+    def test_status_and_timing_text(self):
+        state = {"offset": 0, "chats": [77], "seen": {}, "fails": {}, "day": ""}
+        tg = FakeTelegram([{"update_id": 1, "message": {"chat": {"id": 77}, "text": "/status"}},
+                           {"update_id": 2, "message": {"chat": {"id": 80}, "text": "/status"}}])
+        watch.handle_commands(tg, state, self.sites)
+        self.assertIn("not yet", tg.sent[0][1])
+        watch.check_all(tg, state, self.sites, "d")
+        tg.sent.clear()
+        tg._updates = [{"update_id": 3, "message": {"chat": {"id": 77}, "text": "/status"}},
+                       {"update_id": 4, "message": {"chat": {"id": 80}, "text": "/status"}}]
+        watch.handle_commands(tg, state, self.sites)
+        self.assertIn("just now", tg.sent[0][1])
+        self.assertIn("subscribed", tg.sent[0][1])
+        self.assertIn("not subscribed", tg.sent[1][1])
+        for needle in ("within seconds", "every minute", "5 minutes", "NEW"):
+            self.assertIn(needle, watch.HELP)
+
+    def test_last_check_is_not_saved(self):
+        import json, tempfile, pathlib
+        state = {"offset": 0, "chats": [], "seen": {}, "fails": {}, "day": "d", "last_check": 123.0}
+        with tempfile.TemporaryDirectory() as d:
+            watch.STATE_FILE = pathlib.Path(d) / "state" / "state.json"
+            watch.save_state(state)
+            self.assertNotIn("last_check", json.loads(watch.STATE_FILE.read_text()))
+
     def test_start_and_stop(self):
         state = {"offset": 0, "chats": [], "seen": {}, "fails": {}, "day": ""}
         ups = [
