@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Watches web pages and sends a Telegram message when a new notice link appears.
 
-Runs from GitHub Actions every 10 minutes (see .github/workflows/watch.yml). Standard library only.
+Runs from GitHub Actions (see .github/workflows/watch.yml): a run starts every 5 minutes and stays alive about 4.5 minutes. Standard library only.
 People subscribe by sending /start to the bot; the list of pages is in sites.json.
 """
 import datetime
