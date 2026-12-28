@@ -1,0 +1,33 @@
+name: Watch notices
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: watch
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check pages and send Telegram messages
+        run: python watch.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      - name: Save what has been seen
+        run: |
+          git config user.name "notice-watch"
+          git config user.email "notice-watch@users.noreply.github.com"
+          git add state
+          git diff --cached --quiet || (git commit -m "Update state" && git pull --rebase -q && git push)
