@@ -618,8 +618,17 @@ def check_site(site, state, current=None):
     return [(u, t) for u, t in current.items() if u not in known_set]
 
 
+def page_label(url):
+    parts = urllib.parse.urlsplit(url)
+    label = (parts.hostname or url).removeprefix("www.") + (parts.path.rstrip("/") if parts.path != "/" else "")
+    return label if len(label) <= 55 else label[:52] + "..."
+
+
 def notice_text(site, new):
-    lines = [f"🆕 <b>{html.escape(site['name'])}</b>"]
+    """The site name, the page the notice was found on (people can open it), then the new links."""
+    page = site.get("view") or site["url"]
+    lines = [f"🆕 <b>{html.escape(site['name'])}</b>",
+             f"📍 Found on page: <a href=\"{html.escape(page, quote=True)}\">{html.escape(page_label(page))}</a>"]
     for url, title in new[:MAX_PER_MESSAGE]:
         lines.append(f"• <a href=\"{html.escape(url, quote=True)}\">{html.escape(title[:200])}</a>")
     if len(new) > MAX_PER_MESSAGE:
