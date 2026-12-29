@@ -31,7 +31,7 @@ MAX_PAGE = 3 * 1024 * 1024
 MAX_SEEN = 1500          # links remembered per page
 MAX_PER_MESSAGE = 10     # notices listed per page per run
 SUSPICIOUS = 25          # more new links than this in one run means the page layout changed
-FAIL_ALERT = 24          # failed runs in a row before telling people (about 4 hours)
+FAIL_ALERT = 360         # failed checks in a row before telling people (checks run every minute: about 6 hours), told once per streak
 MAX_USER_SITES = 5       # pages one person can add
 MAX_USER_PAGES = 40      # added pages in total (keeps every check fast)
 USER_TIMEOUT = 15        # seconds to wait for a page somebody added
@@ -150,7 +150,14 @@ def read_site(site):
             if row.get("source_url"):
                 items[row["source_url"]] = title or row["source_url"].rsplit("/", 1)[-1]
         return items
-    return extract_links(body, site["url"])
+    found = extract_links(body, site["url"])
+    if not found:   # help to see why in the Actions log: a blocked page, a login page, or a page that builds its links with JavaScript
+        title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+        text = " ".join(re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>", " ", body).split())
+        print(f"[{site['id']}] page has no usable links: {len(body)} bytes, "
+              f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, title={html.unescape(title.group(1).strip())[:80] if title else None!r}, "
+              f"text starts: {text[:160]!r}", file=sys.stderr)
+    return found
 
 
 # ---------- state ----------
