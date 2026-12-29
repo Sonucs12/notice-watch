@@ -143,11 +143,24 @@ def fetch(url, insecure=False, timeout=30, safe=False):
     return raw.decode(charset, errors="replace")
 
 
+def explain_empty(site, body, where):
+    """Log only: why no links were found (a blocked page, a login page, links without a real address...)."""
+    title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+    text = " ".join(re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>", " ", body).split())
+    print(f"[{site['id']}] no usable links {where}: {len(body)} bytes, "
+          f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, {len(re.findall(r'<button', body, re.I))} buttons, "
+          f"title={html.unescape(title.group(1).strip())[:80] if title else None!r}, text starts: {text[:300]!r}", file=sys.stderr)
+
+
 def read_site(site):
     """Current {url: title} of one watched page."""
     user = bool(site.get("user"))
     if site["id"] in _render_ids or site.get("js"):   # known to need JavaScript: go straight to the browser
-        return extract_links(render_page(site["url"], safe=user), site["url"])
+        shown = render_page(site["url"], safe=user)
+        found = extract_links(shown, site["url"])
+        if not found:
+            explain_empty(site, shown, "after the browser ran its JavaScript")
+        return found
     body = fetch(site["url"], insecure=bool(site.get("insecure")) and not user, timeout=USER_TIMEOUT if user else 30, safe=user)
     if site.get("kind") == "wp-media":
         items = {}
@@ -163,12 +176,8 @@ def read_site(site):
             raise ValueError("too many JavaScript pages are watched already")
         _render_ids.add(site["id"])
         found = extract_links(render_page(site["url"], safe=user), site["url"])
-    if not found:   # help to see why in the Actions log: a blocked page, a login page, or a page that builds its links with JavaScript
-        title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
-        text = " ".join(re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>", " ", body).split())
-        print(f"[{site['id']}] page has no usable links: {len(body)} bytes, "
-              f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, title={html.unescape(title.group(1).strip())[:80] if title else None!r}, "
-              f"text starts: {text[:160]!r}", file=sys.stderr)
+    if not found:
+        explain_empty(site, body, "in the plain page")
     return found
 
 
@@ -691,6 +700,7 @@ def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     if not token:
         sys.exit("TELEGRAM_BOT_TOKEN is not set")
+    sys.stdout.reconfigure(line_buffering=True)   # so the Actions log shows lines when they happen
     sites = json.loads(SITES_FILE.read_text("utf-8"))
     state = load_state()
     if any(site.get("js") for site in sites):
