@@ -1,8 +1,19 @@
 [
-  {"id": "bssa", "name": "Bihar State Sports Authority", "url": "https://biharsports.org/"},
-  {"id": "dept", "name": "Bihar Sports Department (Notice)", "url": "https://betastate.bihar.gov.in/sports"},
-  {"id": "boa", "name": "Bihar Olympic Association", "url": "https://www.biharolympicsassociation.org/"},
-  {"id": "afi", "name": "Athletics Federation of India", "url": "https://indianathletics.in/"},
+  {
+    "id": "dept",
+    "name": "Bihar Sports Department (Notice)",
+    "url": "https://betastate.bihar.gov.in/sports"
+  },
+  {
+    "id": "boa",
+    "name": "Bihar Olympic Association",
+    "url": "https://www.biharolympicsassociation.org/"
+  },
+  {
+    "id": "afi",
+    "name": "Athletics Federation of India",
+    "url": "https://indianathletics.in/"
+  },
   {
     "id": "afi-files",
     "name": "AFI new circulars (PDF)",

@@ -22,7 +22,7 @@ The bot shows an intro and a command menu before Start is pressed.
 Edit `sites.json`. Each page needs an `id`, a `name` and a `url`.
 
 ```json
-{"id": "bssa", "name": "Bihar State Sports Authority", "url": "https://biharsports.org/"}
+{"id": "dept", "name": "Bihar Sports Department (Notice)", "url": "https://betastate.bihar.gov.in/sports"}
 ```
 
 - The first time a page is seen, its current links are remembered silently. Only links added later are sent.

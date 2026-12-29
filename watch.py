@@ -157,31 +157,7 @@ def read_site(site):
         print(f"[{site['id']}] page has no usable links: {len(body)} bytes, "
               f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, title={html.unescape(title.group(1).strip())[:80] if title else None!r}, "
               f"text starts: {text[:160]!r}", file=sys.stderr)
-        if not user:
-            peek_scripts(site, body)
     return found
-
-
-_peeked = set()
-
-
-def peek_scripts(site, body):
-    """Log only, once per run: where a JavaScript-built page gets its data from (web addresses inside its script files)."""
-    if site["id"] in _peeked:
-        return
-    _peeked.add(site["id"])
-    for src in re.findall(r"<script[^>]+src=[\"']([^\"']+)", body, re.I)[:6]:
-        try:
-            code = fetch(urllib.parse.urljoin(site["url"], src), timeout=30)
-        except Exception as err:
-            print(f"[{site['id']}] script {src}: {err}", file=sys.stderr)
-            continue
-        urls = sorted(set(re.findall(r"https?://[^\s\"'`)<>\\]+", code)))
-        urls = [u for u in urls if not re.search(r"w3\.org|reactjs|github|mozilla|facebook|google|fonts|schema\.org|npmjs|apache", u)]
-        paths = sorted(set(re.findall(r"[\"'`](/(?:api|v\d)/[^\"'`\s]{2,80})[\"'`]", code)))
-        print(f"[{site['id']}] script {src}: {len(code)} bytes; urls={urls[:25]}; api paths={paths[:40]}", file=sys.stderr)
-        if "load" in src and len(code) < 20000:   # small loader scripts show which data files the page reads
-            print(f"[{site['id']}] code of {src}: {' '.join(code.split())[:2600]}", file=sys.stderr)
 
 
 # ---------- state ----------
@@ -495,7 +471,7 @@ def check_site(site, state, current=None):
     if current is None:
         current = read_site(site)
     if not current:
-        raise ValueError("no links found on the page")
+        raise ValueError("no links found on the page (see the log line above for why)")
     known = state["seen"].get(sid)
     state["fails"][sid] = 0
     merged = (known or []) + [u for u in current if u not in set(known or [])]
