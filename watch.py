@@ -150,6 +150,8 @@ def explain_empty(site, body, where):
     print(f"[{site['id']}] no usable links {where}: {len(body)} bytes, "
           f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, {len(re.findall(r'<button', body, re.I))} buttons, "
           f"title={html.unescape(title.group(1).strip())[:80] if title else None!r}, text starts: {text[:300]!r}", file=sys.stderr)
+    if _render_notes.get(site["url"]):
+        print(f"[{site['id']}] browser notes: {_render_notes[site['url']]}", file=sys.stderr)
 
 
 def read_site(site):
@@ -187,6 +189,7 @@ class BrowserPending(Exception):
 
 
 _render_ids = set()               # pages found to need JavaScript
+_render_notes = {}                # url -> what went wrong while the browser loaded it (for the log)
 _browser_state = {"state": "none"}   # none, installing, ready, failed
 _browser_lock = threading.Lock()
 _render_lock = threading.Lock()   # one page at a time in the browser
@@ -262,6 +265,15 @@ def render_page(url, safe=False):
             context.route("**/*", guard)
             page = context.new_page()
             page.set_default_timeout(RENDER_TIMEOUT * 1000)
+            notes = _render_notes[url] = []
+
+            def note(text):
+                if len(notes) < 25:
+                    notes.append(text[:200])
+            page.on("pageerror", lambda err: note(f"page error: {err}"))
+            page.on("console", lambda m: note(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
+            page.on("requestfailed", lambda r: note(f"request failed: {r.url} {r.failure}"))
+            page.on("response", lambda r: note(f"HTTP {r.status}: {r.url}") if r.status >= 400 else None)
             try:
                 page.goto(url, wait_until="networkidle")
             except Exception as err:      # a page that never gets quiet: use what it has shown so far
