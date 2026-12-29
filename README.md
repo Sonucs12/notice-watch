@@ -27,6 +27,7 @@ Edit `sites.json`. Each page needs an `id`, a `name` and a `url`.
 
 - The first time a page is seen, its current links are remembered silently. Only links added later are sent.
 - `"kind": "wp-media"` reads a WordPress uploads list (used for new circular PDFs on indianathletics.in).
+- `"js": true` opens the page in a hidden browser (Playwright and Chromium, installed in the background at the start of a run) because its links are built by JavaScript. You do not have to set it: when a page has no links and looks like an empty JavaScript shell, the bot detects this itself and uses the browser from then on (up to 6 such pages; pages people add are loaded in a mode that refuses non-public addresses). A JavaScript page is checked every minute like the others, but each check takes about 5 to 15 seconds. During the first minute of a run the browser may still be starting: those pages are simply checked again at the next check.
 - `"insecure": true` skips the certificate check for a site with a broken certificate.
 
 ## Setup (one time)

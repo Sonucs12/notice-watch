@@ -15,7 +15,9 @@ import os
 import re
 import socket
 import ssl
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -36,6 +38,8 @@ MAX_USER_SITES = 5       # pages one person can add
 MAX_USER_PAGES = 40      # added pages in total (keeps every check fast)
 USER_TIMEOUT = 15        # seconds to wait for a page somebody added
 WORKERS = 8              # pages read at the same time
+MAX_RENDERED = 6         # pages that need the browser (JavaScript pages), in total
+RENDER_TIMEOUT = 25      # seconds to wait for a JavaScript page to load
 
 
 # ---------- reading pages ----------
@@ -142,6 +146,8 @@ def fetch(url, insecure=False, timeout=30, safe=False):
 def read_site(site):
     """Current {url: title} of one watched page."""
     user = bool(site.get("user"))
+    if site["id"] in _render_ids or site.get("js"):   # known to need JavaScript: go straight to the browser
+        return extract_links(render_page(site["url"], safe=user), site["url"])
     body = fetch(site["url"], insecure=bool(site.get("insecure")) and not user, timeout=USER_TIMEOUT if user else 30, safe=user)
     if site.get("kind") == "wp-media":
         items = {}
@@ -151,6 +157,12 @@ def read_site(site):
                 items[row["source_url"]] = title or row["source_url"].rsplit("/", 1)[-1]
         return items
     found = extract_links(body, site["url"])
+    if not found and looks_like_js_page(body):
+        # The page builds its links with JavaScript: open it in a real (hidden) browser, and remember to do so for this page.
+        if site["id"] not in _render_ids and len(_render_ids) >= MAX_RENDERED:
+            raise ValueError("too many JavaScript pages are watched already")
+        _render_ids.add(site["id"])
+        found = extract_links(render_page(site["url"], safe=user), site["url"])
     if not found:   # help to see why in the Actions log: a blocked page, a login page, or a page that builds its links with JavaScript
         title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
         text = " ".join(re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>", " ", body).split())
@@ -158,6 +170,97 @@ def read_site(site):
               f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, title={html.unescape(title.group(1).strip())[:80] if title else None!r}, "
               f"text starts: {text[:160]!r}", file=sys.stderr)
     return found
+
+
+# ---------- JavaScript pages (hidden browser) ----------
+class BrowserPending(Exception):
+    """The browser is still being prepared: try again at the next check (not a failure of the page)."""
+
+
+_render_ids = set()               # pages found to need JavaScript
+_browser_state = {"state": "none"}   # none, installing, ready, failed
+_browser_lock = threading.Lock()
+_render_lock = threading.Lock()   # one page at a time in the browser
+
+
+def looks_like_js_page(body):
+    """A page without links that is an empty shell for a JavaScript app."""
+    text = " ".join(re.sub(r"(?is)<(script|style|noscript).*?</\1>|<[^>]+>", " ", body).split())
+    return bool(re.search(r"enable javascript|javascript is (required|disabled)|<noscript|id=[\"'](root|app|__next|__nuxt)[\"']|<app-root", body, re.I)) or (
+        len(text) < 400 and bool(re.search(r"<script", body, re.I)))
+
+
+def _install_browser():
+    try:
+        try:
+            import playwright  # noqa: F401
+        except ImportError:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "playwright"], check=True, timeout=300)
+        if not os.environ.get("CHROME_PATH"):
+            subprocess.run([sys.executable, "-m", "playwright", "install", "--with-deps", "chromium"], check=True, timeout=600)
+        _browser_state["state"] = "ready"
+        print("browser ready")
+    except Exception as err:
+        _browser_state["state"] = "failed"
+        print(f"browser install failed: {err}", file=sys.stderr)
+
+
+def start_browser_install():
+    """Prepares the browser in the background, so Telegram replies never wait for it."""
+    with _browser_lock:
+        if _browser_state["state"] != "none":
+            return
+        _browser_state["state"] = "installing"
+    threading.Thread(target=_install_browser, daemon=True).start()
+
+
+def render_page(url, safe=False):
+    """HTML of a page after its JavaScript ran. safe=True: only public websites may be loaded (pages people added)."""
+    state = _browser_state["state"]
+    if state == "none":
+        start_browser_install()
+        state = "installing"
+    if state == "installing":
+        raise BrowserPending("the browser is still being prepared")
+    if state == "failed":
+        raise RuntimeError("the browser could not be installed")
+    from playwright.sync_api import sync_playwright
+    hosts = {}
+
+    def guard(route):
+        req = route.request
+        if req.resource_type in ("image", "media", "font"):
+            return route.abort()
+        scheme = req.url.split(":", 1)[0].lower()
+        if scheme in ("data", "blob", "about"):
+            return route.continue_()
+        if safe:
+            host = urllib.parse.urlsplit(req.url).hostname or ""
+            if host not in hosts:
+                try:
+                    check_public(req.url)
+                    hosts[host] = True
+                except ValueError:
+                    hosts[host] = False
+            if not hosts[host] or scheme not in ("http", "https"):
+                return route.abort()
+        return route.continue_()
+
+    with _render_lock, sync_playwright() as p:
+        browser = p.chromium.launch(args=["--no-sandbox"], executable_path=os.environ.get("CHROME_PATH") or None)
+        try:
+            context = browser.new_context(user_agent=UA, locale="en-IN", accept_downloads=False)
+            context.route("**/*", guard)
+            page = context.new_page()
+            page.set_default_timeout(RENDER_TIMEOUT * 1000)
+            try:
+                page.goto(url, wait_until="networkidle")
+            except Exception as err:      # a page that never gets quiet: use what it has shown so far
+                print(f"render {url}: {err}", file=sys.stderr)
+            page.wait_for_timeout(1500)
+            return page.content()
+        finally:
+            browser.close()
 
 
 # ---------- state ----------
@@ -395,6 +498,8 @@ def add_page(state, sites, chat, arg):
     page = {"id": sid, "name": name, "url": url, "user": True}
     try:
         current = read_site(page)
+    except BrowserPending:
+        return "⏳ This page needs my browser, and it is still starting. Send the same /watch again in 2 minutes."
     except Exception as err:
         return (f"❌ I could not open that page: {esc(why(err))}.\nCheck the link, or try the notice list page. Send /guide for help.")
     if not current:
@@ -528,6 +633,9 @@ def check_all(tg, state, sites, today):
             if err:
                 raise err
             new = check_site(page, state, current)
+        except BrowserPending as e:   # not the page's fault: look again at the next check
+            print(f"[{sid}] waiting: {e}")
+            continue
         except Exception as e:  # one broken page must not stop the others
             state["fails"][sid] = state["fails"].get(sid, 0) + 1
             print(f"[{sid}] failed: {e}", file=sys.stderr)
@@ -585,6 +693,8 @@ def main():
         sys.exit("TELEGRAM_BOT_TOKEN is not set")
     sites = json.loads(SITES_FILE.read_text("utf-8"))
     state = load_state()
+    if any(site.get("js") for site in sites):
+        start_browser_install()       # ready within about a minute, while the bot already answers messages
     live = int(os.environ.get("LIVE_SECONDS", "0") or 0)
     if live > 0:
         count = serve(Telegram(token), state, sites, live, int(os.environ.get("CHECK_EVERY", "60")),

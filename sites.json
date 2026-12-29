@@ -1,5 +1,11 @@
 [
   {
+    "id": "bssa",
+    "name": "Bihar State Sports Authority",
+    "url": "https://biharsports.org/",
+    "js": true
+  },
+  {
     "id": "dept",
     "name": "Bihar Sports Department (Notice)",
     "url": "https://betastate.bihar.gov.in/sports"

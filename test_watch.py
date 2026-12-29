@@ -1,6 +1,8 @@
 import unittest
 import watch
 
+REAL_READ_SITE = watch.read_site   # other tests replace watch.read_site
+
 PAGE = """
 <html><body>
 <nav><a href="/">Home</a><a href="/about">About us</a><a href="#top">Top</a><a href="javascript:void(0)">x</a></nav>
@@ -288,6 +290,63 @@ class Private(unittest.TestCase):
             self.assertLessEqual(len(c["description"]), 256)
         for text in (watch.HELP, watch.GUIDE):
             self.assertLess(len(text), 3800)
+
+
+class JavaScriptPages(unittest.TestCase):
+    SHELL = '<html><head><title>App</title></head><body><div id="root"></div><noscript>You need to enable JavaScript to run this app.</noscript><script src="/a.js"></script></body></html>'
+
+    def setUp(self):
+        watch.read_site = REAL_READ_SITE
+        watch._render_ids.clear()
+        self.fetched = []
+        self.rendered = []
+
+        def fetch(url, **kw):
+            self.fetched.append(url)
+            return self.SHELL
+        watch.fetch = fetch
+        watch.render_page = lambda url, safe=False: (self.rendered.append((url, safe)) or '<a href="/n/1.pdf">Registration notice 2026</a>')
+
+    def test_detects_and_remembers(self):
+        site = {"id": "js1", "name": "J", "url": "https://js.example/"}
+        self.assertEqual(list(watch.read_site(site)), ["https://js.example/n/1.pdf"])
+        self.assertIn("js1", watch._render_ids)
+        watch.read_site(site)
+        self.assertEqual(len(self.fetched), 1)          # the second look goes straight to the browser
+        self.assertEqual(len(self.rendered), 2)
+
+    def test_marked_pages_use_the_browser_at_once(self):
+        watch.read_site({"id": "js2", "name": "J", "url": "https://js.example/", "js": True})
+        self.assertEqual(self.fetched, [])
+
+    def test_people_pages_render_in_safe_mode(self):
+        watch.read_site({"id": "ujs", "name": "J", "url": "https://js.example/", "user": True})
+        self.assertEqual(self.rendered, [("https://js.example/", True)])
+
+    def test_normal_page_without_links_is_not_rendered(self):
+        watch.fetch = lambda url, **kw: "<html><body><p>" + "Plain text only. " * 60 + "</p></body></html>"
+        self.assertEqual(watch.read_site({"id": "p", "name": "P", "url": "https://p.example/"}), {})
+        self.assertEqual(self.rendered, [])
+
+    def test_limit_of_javascript_pages(self):
+        for i in range(watch.MAX_RENDERED):
+            watch.read_site({"id": f"j{i}", "name": "J", "url": "https://js.example/"})
+        with self.assertRaises(ValueError):
+            watch.read_site({"id": "one-too-many", "name": "J", "url": "https://js.example/"})
+
+    def test_browser_not_ready_is_not_a_failure(self):
+        def waiting(url, safe=False):
+            raise watch.BrowserPending("starting")
+        watch.render_page = waiting
+        state = {"offset": 0, "chats": [1], "seen": {}, "fails": {}, "day": ""}
+        tg = FakeTelegram()
+        sites = [{"id": "j", "name": "J", "url": "https://js.example/", "js": True}]
+        watch.check_all(tg, state, sites, "d")
+        self.assertEqual(state["fails"], {})
+        self.assertEqual(tg.sent, [])
+        reply = watch.add_page({"offset": 0, "chats": [1], "seen": {}, "fails": {}, "user_sites": {}}, [], 1, "https://js.example/")
+        self.assertIn("browser", reply)
+        self.assertIn("2 minutes", reply)
 
 
 if __name__ == "__main__":
