@@ -278,6 +278,10 @@ def render_page(url, safe=False):
                 page.goto(url, wait_until="networkidle")
             except Exception as err:      # a page that never gets quiet: use what it has shown so far
                 print(f"render {url}: {err}", file=sys.stderr)
+            try:   # a loading screen can stay up after the network is quiet: wait until the page shows links
+                page.wait_for_selector("a[href]", state="attached", timeout=RENDER_TIMEOUT * 1000)
+            except Exception:
+                pass
             page.wait_for_timeout(1500)
             try:   # for the log: what the person would see
                 notes.append("visible text: " + " ".join(page.inner_text("body").split())[:500])
