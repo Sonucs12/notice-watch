@@ -180,6 +180,8 @@ def peek_scripts(site, body):
         urls = [u for u in urls if not re.search(r"w3\.org|reactjs|github|mozilla|facebook|google|fonts|schema\.org|npmjs|apache", u)]
         paths = sorted(set(re.findall(r"[\"'`](/(?:api|v\d)/[^\"'`\s]{2,80})[\"'`]", code)))
         print(f"[{site['id']}] script {src}: {len(code)} bytes; urls={urls[:25]}; api paths={paths[:40]}", file=sys.stderr)
+        if "load" in src and len(code) < 20000:   # small loader scripts show which data files the page reads
+            print(f"[{site['id']}] code of {src}: {' '.join(code.split())[:2600]}", file=sys.stderr)
 
 
 # ---------- state ----------
