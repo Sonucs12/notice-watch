@@ -146,7 +146,7 @@ def fetch(url, insecure=False, timeout=30, safe=False):
 def explain_empty(site, body, where):
     """Log only: why no links were found (a blocked page, a login page, links without a real address...)."""
     title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
-    text = " ".join(re.sub(r"(?is)<(script|style).*?</\1>|<[^>]+>", " ", body).split())
+    text = " ".join(re.sub(r"(?is)<(script|style|noscript).*?</\1>|<[^>]+>", " ", body).split())
     print(f"[{site['id']}] no usable links {where}: {len(body)} bytes, "
           f"{len(re.findall(r'<a[\s>]', body, re.I))} <a> tags, {len(re.findall(r'<button', body, re.I))} buttons, "
           f"title={html.unescape(title.group(1).strip())[:80] if title else None!r}, text starts: {text[:300]!r}", file=sys.stderr)
@@ -268,7 +268,7 @@ def render_page(url, safe=False):
             notes = _render_notes[url] = []
 
             def note(text):
-                if len(notes) < 25:
+                if len(notes) < 12:
                     notes.append(text[:200])
             page.on("pageerror", lambda err: note(f"page error: {err}"))
             page.on("console", lambda m: note(f"console {m.type}: {m.text}") if m.type in ("error", "warning") else None)
@@ -279,6 +279,12 @@ def render_page(url, safe=False):
             except Exception as err:      # a page that never gets quiet: use what it has shown so far
                 print(f"render {url}: {err}", file=sys.stderr)
             page.wait_for_timeout(1500)
+            try:   # for the log: what the person would see
+                notes.append("visible text: " + " ".join(page.inner_text("body").split())[:500])
+                notes.append("root html: " + " ".join((page.inner_html("#root") if page.query_selector("#root") else "(no #root)").split())[:500])
+                notes.append("elements: " + str(page.evaluate("document.querySelectorAll('*').length")))
+            except Exception as err:
+                notes.append(f"could not read the page: {err}")
             return page.content()
         finally:
             browser.close()
