@@ -136,7 +136,7 @@ class Flow(unittest.TestCase):
         tg = FakeTelegram([{"update_id": 1, "message": {"chat": {"id": 77}, "text": "/status"}},
                            {"update_id": 2, "message": {"chat": {"id": 80}, "text": "/status"}}])
         watch.handle_commands(tg, state, self.sites)
-        self.assertIn("not yet", tg.sent[0][1])
+        self.assertIn("checking now", tg.sent[0][1])
         watch.check_all(tg, state, self.sites, "d")
         tg.sent.clear()
         tg._updates = [{"update_id": 3, "message": {"chat": {"id": 77}, "text": "/status"}},
@@ -145,6 +145,7 @@ class Flow(unittest.TestCase):
         self.assertIn("just now", tg.sent[0][1])
         self.assertIn("subscribed", tg.sent[0][1])
         self.assertIn("not subscribed", tg.sent[1][1])
+        self.assertNotIn("Subscribers", tg.sent[0][1])         # nobody sees how many or who else is subscribed
         for needle in ("within seconds", "every minute", "5 minutes", "NEW"):
             self.assertIn(needle, watch.HELP)
 
@@ -169,6 +170,124 @@ class Flow(unittest.TestCase):
         self.assertEqual(state["chats"], [79])
         self.assertTrue(any("/stop" in text and "Commands" in text for _, text in tg.sent))
         self.assertEqual(state["offset"], 14)
+
+
+class Private(unittest.TestCase):
+    def setUp(self):
+        self.pages = {"a": {"https://s/1": "First notice"}}
+        self.sites = [{"id": "a", "name": "Common", "url": "https://common.example/"}]
+        self.mine = {"https://mine.example/n/1": "Mine one"}
+        self.state = {"offset": 0, "chats": [1, 2], "seen": {}, "fails": {}, "day": ""}
+
+        def read(site):
+            if site.get("user"):
+                if "bad" in site["url"]:
+                    raise OSError("down")
+                return dict(self.mine)
+            return dict(self.pages["a"])
+        watch.read_site = read
+        self.n = 0
+
+    def say(self, chat, text, kind="private"):
+        self.n += 1
+        tg = FakeTelegram([{"update_id": self.n, "message": {"chat": {"id": chat, "type": kind}, "text": text}}])
+        watch.handle_commands(tg, self.state, self.sites)
+        return [t for c, t in tg.sent if c == chat]
+
+    def test_add_list_remove(self):
+        out = self.say(1, "/watch https://mine.example/n Athletics <b>club</b>")[0]
+        self.assertIn("Added", out)
+        self.assertIn("&lt;b&gt;club", out)                       # names are escaped
+        self.assertEqual(self.state["seen"][watch.site_id("https://mine.example/n")], list(self.mine))
+        listing = self.say(1, "/sites")[0]
+        self.assertIn("1. ", listing)
+        self.assertIn("https://mine.example/n", listing)
+        self.assertIn("Removed", self.say(1, "/unwatch 1")[0])
+        self.assertEqual(self.state["user_sites"], {})
+        self.assertEqual(self.state["seen"], {})                  # forgotten, nobody else watches it
+        self.assertIn("None yet", self.say(1, "/sites")[0])
+
+    def test_other_people_never_see_it(self):
+        self.say(1, "/watch https://mine.example/n Secret name")
+        self.assertNotIn("mine.example", self.say(2, "/sites")[0])
+        self.assertNotIn("Secret name", self.say(2, "/status")[0])
+        self.assertIn("Your own pages: 0", self.say(2, "/status")[0])
+        self.assertIn("None yet", self.say(2, "/unwatch 1") + ["None yet"])
+        self.assertEqual(len(self.state["user_sites"]["1"]), 1)
+
+    def test_alerts_go_only_to_the_owner_under_their_own_name(self):
+        self.say(1, "/watch https://mine.example/n Name for one")
+        self.say(2, "/watch https://mine.example/n Name for two")
+        tg = FakeTelegram()
+        watch.check_all(tg, self.state, self.sites, "d")
+        self.assertEqual(tg.sent, [])
+        self.mine["https://mine.example/n/2"] = "Brand new"
+        self.pages["a"]["https://s/2"] = "Common new"
+        watch.check_all(tg, self.state, self.sites, "d")
+        got = {}
+        for chat, text in tg.sent:
+            got.setdefault(chat, []).append(text)
+        for chat, label in ((1, "Name for one"), (2, "Name for two")):
+            texts = " ".join(got[chat])
+            self.assertIn(label, texts)
+            self.assertIn("Common new", texts)
+            self.assertIn("Brand new", texts)
+        self.assertNotIn("Name for two", " ".join(got[1]))
+        self.assertNotIn("Name for one", " ".join(got[2]))
+
+    def test_third_person_gets_nothing_of_it(self):
+        self.state["chats"].append(3)
+        self.say(1, "/watch https://mine.example/n")
+        tg = FakeTelegram()
+        watch.check_all(tg, self.state, self.sites, "d")
+        self.mine["https://mine.example/n/2"] = "Brand new"
+        watch.check_all(tg, self.state, self.sites, "d")
+        self.assertEqual([c for c, _ in tg.sent], [1])
+
+    def test_not_subscribed_pages_are_not_checked(self):
+        self.say(1, "/watch https://mine.example/n")
+        self.say(1, "/stop")
+        ids = [p["id"] for p in watch.watch_list(self.state, self.sites)]
+        self.assertEqual(ids, ["a"])
+        self.assertIn("/start", self.say(5, "/watch https://mine.example/x")[0])
+
+    def test_limits_and_errors(self):
+        self.say(1, "/watch not a link")
+        for i in range(watch.MAX_USER_SITES):
+            self.assertIn("Added", self.say(1, f"/watch https://mine.example/p{i}")[0])
+        self.assertIn("up to", self.say(1, "/watch https://mine.example/extra")[0])
+        self.assertIn("already watch", self.say(1, "/watch https://mine.example/p0")[0])
+        self.assertIn("for everyone", self.say(2, "/watch common.example")[0])
+        self.assertIn("could not open", self.say(2, "/watch https://bad.example/")[0])
+        self.assertNotIn("2", self.state["user_sites"])           # a failed page is not saved
+        self.assertIn("Send the link", self.say(2, "/watch")[0])
+        self.assertIn("number", self.say(1, "/unwatch 99")[0])
+
+    def test_groups_are_ignored(self):
+        self.assertEqual(self.say(1, "/watch https://mine.example/n", kind="group"), [])
+        self.assertEqual(self.say(1, "/sites", kind="supergroup"), [])
+
+    def test_guide_and_links_stay_case_sensitive(self):
+        self.assertIn("/watch", self.say(1, "/GUIDE")[0])
+        self.say(1, "/WATCH https://Mine.example/Case")
+        self.assertEqual(self.state["user_sites"]["1"][0]["url"], "https://Mine.example/Case")
+
+    def test_normalize_and_public_only(self):
+        self.assertEqual(watch.normalize_url("mine.example/a?x=1#top"), "https://mine.example/a?x=1")
+        for bad in ("localhost", "ftp://a.example/", "a b.example", "javascript:alert(1)", "x" * 400):
+            with self.assertRaises(ValueError):
+                watch.normalize_url(bad)
+        for bad in ("http://127.0.0.1/", "http://10.0.0.5/x", "http://169.254.169.254/latest", "http://[::1]/",
+                    "https://example.com:8080/", "http://user:pw@example.com/", "file:///etc/passwd"):
+            with self.assertRaises(ValueError, msg=bad):
+                watch.check_public(bad)
+
+    def test_profile_fits_telegram(self):
+        self.assertLessEqual(len(watch.PROFILE["description"]), 512)
+        for c in watch.PROFILE["commands"]:
+            self.assertLessEqual(len(c["description"]), 256)
+        for text in (watch.HELP, watch.GUIDE):
+            self.assertLess(len(text), 3800)
 
 
 if __name__ == "__main__":
