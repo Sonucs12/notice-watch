@@ -94,6 +94,8 @@ def extract_links(page, base):
         url = clean_url(base, href)
         if not url or url.rstrip("/") == base.rstrip("/"):
             continue
+        if re.search(r"\.(jpe?g|png|gif|webp|svg|ico|bmp|mp4|mp3)($|\?)", url, re.I):
+            continue                      # pictures and media are page decoration, not notices
         is_file = bool(re.search(r"\.(pdf|docx?|xlsx?)($|\?)", url, re.I))
         if len(text) < 4 and not is_file:
             continue
@@ -848,14 +850,16 @@ def page_label(url):
 
 
 def notice_text(site, new):
-    """The site name, the page the notice was found on (people can open it), then the new links."""
+    """Site name, a gap, what was published (each notice after a pointing hand), then the page it was found on."""
     page = site.get("view") or site["url"]
-    lines = [f"🆕 <b>{html.escape(site['name'])}</b>",
-             f"📍 Found on page: <a href=\"{html.escape(page, quote=True)}\">{html.escape(page_label(page))}</a>"]
+    count = min(len(new), MAX_PER_MESSAGE)
+    lines = [f"🆕 <b>{html.escape(site['name'])}</b>", "",
+             "📢 <b>New notice published</b>" if len(new) == 1 else "📢 <b>New notices published</b>", ""]
     for url, title in new[:MAX_PER_MESSAGE]:
-        lines.append(f"• <a href=\"{html.escape(url, quote=True)}\">{html.escape(title[:200])}</a>")
-    if len(new) > MAX_PER_MESSAGE:
-        lines.append(f"…and {len(new) - MAX_PER_MESSAGE} more on the page")
+        lines.append(f"👉 <a href=\"{html.escape(url, quote=True)}\">{html.escape(title[:200])}</a>")
+    if len(new) > count:
+        lines.append(f"…and {len(new) - count} more on the page")
+    lines += ["", f"📍 Found on page: <a href=\"{html.escape(page, quote=True)}\">{html.escape(page_label(page))}</a>"]
     return "\n".join(lines)
 
 

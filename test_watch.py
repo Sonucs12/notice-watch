@@ -363,12 +363,19 @@ class NoticeText(unittest.TestCase):
         self.assertIn('href="https://www.indianathletics.in/circulars/"', text)
         self.assertIn("indianathletics.in/circulars", text)
         self.assertIn("Entry &lt;1&gt;", text)
-        self.assertLess(text.index("Found on page"), text.index("a.pdf"))
+        self.assertLess(text.index("a.pdf"), text.index("Found on page"))
+        self.assertIn("👉", text)
+        self.assertIn("New notice published", text)
+        self.assertIn("</b>\n\n", text)           # a gap after the heading
 
     def test_feed_pages_show_their_readable_page(self):
         text = watch.notice_text({"name": "F", "url": "https://s.example/wp-json/x?a=1", "view": "https://s.example/"}, [("https://s.example/f.pdf", "F")])
         self.assertNotIn("wp-json", text)
         self.assertIn("s.example", text)
+
+    def test_pictures_are_not_notices(self):
+        found = watch.extract_links('<a href="/a/cover.jpg">Cover picture</a><a href="/n.pdf">Notice</a><a href="/x.PNG?v=1">Banner image</a>', "https://s.example/")
+        self.assertEqual(list(found), ["https://s.example/n.pdf"])
 
     def test_long_page_address_is_shortened(self):
         self.assertLessEqual(len(watch.page_label("https://a.example/" + "x" * 200)), 55)
