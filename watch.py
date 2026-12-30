@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Watches web pages and sends a Telegram message when a new notice link appears.
+"""Checks web pages and sends a Telegram message when a new notice link appears.
 
 Runs from GitHub Actions (see .github/workflows/watch.yml): each run stays alive about 5 minutes and queues the next one. Standard library only.
-People subscribe by sending /start to the bot. The common pages are in sites.json; every person can also add pages of their own
-with /watch <link>, and only that person sees them and gets their alerts.
+The Telegram bot itself (buttons, adding pages, the admin dashboard) is the Next.js app in web/ on Vercel. Both share one Upstash Redis
+database: see docs/redis-schema.md. This program reads the people and their pages from Redis, checks the pages, sends the alerts and
+writes the health of every page back for the dashboard. The common pages are in sites.json.
 """
 import concurrent.futures
 import datetime
@@ -296,27 +297,132 @@ def render_page(url, safe=False):
             browser.close()
 
 
-# ---------- state ----------
-def load_state():
+# ---------- Redis (Upstash REST) ----------
+class Redis:
+    def __init__(self, url, token):
+        self.url = url.rstrip("/")
+        self.token = token
+
+    def _post(self, path, body):
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+        last = None
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    return json.loads(resp.read())
+            except (OSError, ValueError) as err:
+                last = err
+                time.sleep(1 + attempt)
+        raise RuntimeError(f"redis not reachable: {last}")
+
+    def cmd(self, *args):
+        out = self._post("", list(args))
+        if isinstance(out, dict) and out.get("error"):
+            raise RuntimeError("redis: " + str(out["error"]))
+        return out.get("result")
+
+    def pipe(self, cmds):
+        if not cmds:
+            return []
+        out = self._post("/pipeline", [list(c) for c in cmds])
+        for item in out:
+            if item.get("error"):
+                raise RuntimeError("redis: " + str(item["error"]))
+        return [item.get("result") for item in out]
+
+
+def pairs(flat):
+    flat = flat or []
+    return {flat[i]: flat[i + 1] for i in range(0, len(flat) - 1, 2)}
+
+
+def loads(text, default=None):
     try:
-        data = json.loads(STATE_FILE.read_text("utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data.setdefault("offset", 0)
-    data.setdefault("chats", [])
-    data.setdefault("seen", {})
-    data.setdefault("fails", {})
-    data.setdefault("day", "")
-    data.setdefault("user_sites", {})   # {chat id: [{"id", "name", "url"}]}, private to that chat
-    return data
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return default
 
 
-def save_state(state):
-    saved = {k: v for k, v in state.items() if k != "last_check"}  # in memory only, or every run would make a commit
-    text = json.dumps(saved, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if not STATE_FILE.exists() or STATE_FILE.read_text("utf-8") != text:
-        STATE_FILE.write_text(text, "utf-8")
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def india_day(ms=None):
+    t = (ms if ms is not None else now_ms()) / 1000 + 5.5 * 3600
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def log_cmds(events):
+    cmds = []
+    for typ, msg, chat in events:
+        ev = {"t": now_ms(), "src": "worker", "type": typ, "msg": msg}
+        if chat:
+            ev["chat"] = chat
+        cmds.append(["LPUSH", "nw:log", json.dumps(ev, ensure_ascii=False)])
+    if cmds:
+        cmds.append(["LTRIM", "nw:log", 0, 299])
+    return cmds
+
+
+def import_old_state(r, state_file=STATE_FILE):
+    """Copies the old encrypted-state people and pages into Redis, once."""
+    if r.cmd("GET", "nw:imported"):
+        return False
+    data = loads(state_file.read_text("utf-8")) if state_file.exists() else None
+    cmds = []
+    if isinstance(data, dict):
+        t = now_ms()
+        for chat in data.get("chats", []):
+            cmds.append(["HSET", "nw:users", chat, json.dumps({"on": True, "first": t, "last": t})])
+        for chat, items in (data.get("user_sites") or {}).items():
+            for item in items:
+                rec = {"id": item["id"], "url": item["url"], "name": item["name"], "pending": False, "added": t}
+                cmds.append(["HSET", "nw:pages", item["id"], json.dumps(rec, ensure_ascii=False)])
+                cmds.append(["SADD", f"nw:owners:{item['id']}", chat])
+                mine = {"name": item["name"], "added": t}
+                if item.get("paused"):
+                    mine["paused"] = True
+                cmds.append(["HSET", f"nw:my:{chat}", item["id"], json.dumps(mine, ensure_ascii=False)])
+        for sid, links in (data.get("seen") or {}).items():
+            cmds.append(["SET", f"nw:seen:{sid}", json.dumps(links, ensure_ascii=False)])
+        cmds += log_cmds([("import", f"copied {len(data.get('chats', []))} people and {sum(len(v) for v in (data.get('user_sites') or {}).values())} added pages from the old saved data", None)])
+    cmds += [["INCR", "nw:rev"], ["SET", "nw:imported", "1"]]
+    for i in range(0, len(cmds), 100):
+        r.pipe(cmds[i:i + 100])
+    return bool(isinstance(data, dict))
+
+
+class Config:
+    """The people and pages the web app saved in Redis, reloaded only when nw:rev changes."""
+
+    def __init__(self, r):
+        self.r = r
+        self.rev = None
+        self.users = {}      # chat -> {"on": bool}
+        self.pages = {}      # id -> {"id","url","name","pending","told"}
+        self.owners = {}     # id -> {chat: {"name","paused"}}
+
+    def refresh(self):
+        rev = self.r.cmd("GET", "nw:rev")
+        if rev == self.rev and self.rev is not None:
+            return False
+        users = {int(k): loads(v, {}) for k, v in pairs(self.r.cmd("HGETALL", "nw:users")).items()}
+        pages = {k: loads(v, {}) for k, v in pairs(self.r.cmd("HGETALL", "nw:pages")).items()}
+        ids = list(pages)
+        owner_sets = self.r.pipe([["SMEMBERS", f"nw:owners:{i}"] for i in ids])
+        lookups = [(i, c) for i, chats in zip(ids, owner_sets) for c in chats or []]
+        mine = self.r.pipe([["HGET", f"nw:my:{c}", i] for i, c in lookups])
+        owners = {i: {} for i in ids}
+        for (i, c), raw in zip(lookups, mine):
+            entry = loads(raw)
+            if entry is not None:
+                owners[i][int(c)] = entry
+        self.users, self.pages, self.owners, self.rev = users, pages, owners, rev
+        return True
+
+    def on(self):
+        return {c for c, u in self.users.items() if u.get("on")}
 
 
 # ---------- Telegram ----------
@@ -350,497 +456,46 @@ class Telegram:
                     return False
         return True
 
-    def edit(self, chat, message_id, text, markup=None):
-        """Changes a message in place (used when a button is tapped). True when the message now shows this text."""
-        extra = {"reply_markup": markup} if markup else {}
-        res = self.call("editMessageText", chat_id=chat, message_id=message_id, text=text[:3800], parse_mode="HTML",
-                        disable_web_page_preview=True, **extra)
-        return bool(res.get("ok")) or "not modified" in str(res.get("description", ""))
-
-    def answer(self, callback_id, text=""):
-        """Stops the spinner on a tapped button."""
-        self.call("answerCallbackQuery", callback_query_id=callback_id, text=text[:150])
-
-    def updates(self, offset, wait=0):
-        """wait > 0 holds the request open until a message arrives (long polling)."""
-        res = self.call("getUpdates", offset=offset, timeout=wait, allowed_updates=["message", "callback_query"])
-        return res.get("result", []) if res.get("ok") else []
-
-
-PROFILE = {
-    "description": (
-        "Get an alert here when a new notice, circular or registration appears on the Bihar sports and "
-        "Athletics Federation of India websites. You can also add your own pages.\n\n"
-        "1. Press START. I reply within seconds (no reply in 5 minutes? press Start again).\n"
-        "2. Use the buttons to see the sites or add your own.\n"
-        "3. Then wait. You get a message only when something NEW is published, usually 1 to 2 minutes after it appears."
-    ),
-    "short_description": "Alerts for new Bihar sports and athletics notices. Press Start, then wait.",
-    "commands": [
-        {"command": "start", "description": "Subscribe and open the menu (I reply in seconds)"},
-        {"command": "menu", "description": "Open the menu with buttons"},
-        {"command": "guide", "description": "How to add a page, and which pages to add"},
-        {"command": "watch", "description": "Add a page: /watch <link>"},
-        {"command": "sites", "description": "Your pages and the common pages"},
-        {"command": "unwatch", "description": "Remove one of your pages: /unwatch 1"},
-        {"command": "status", "description": "Is the bot running? Last check time"},
-        {"command": "stop", "description": "Stop alerts"},
-        {"command": "help", "description": "How this bot works"},
-    ],
-}
-
-HELP = (
-    "<b>What I do</b>\n"
-    "I watch official sports pages and message you here when a new notice, circular or registration link appears.\n\n"
-    "<b>What to expect (timing)</b>\n"
-    "• <b>Right now:</b> I reply to your commands within seconds. If I am silent for 5 minutes, send the command again.\n"
-    "• <b>Pages:</b> I check them every minute.\n"
-    "• <b>New notice:</b> you get it usually 1 to 2 minutes after it appears on the website, sometimes up to 10 minutes.\n"
-    "• <b>No messages?</b> That is normal. I only message when something NEW is published. Old notices are not repeated.\n\n"
-    "<b>Commands</b>\n"
-    "/menu - open the buttons\n"
-    "/start - subscribe to alerts\n"
-    "/guide - how to add a page, and which pages to add\n"
-    "/watch &lt;link&gt; - add a page of your own\n"
-    "/sites - your pages and the common pages\n"
-    "/unwatch 1 - remove your page number 1\n"
-    "/status - is the bot running, and when it last checked\n"
-    "/stop - stop alerts\n"
-    "/help - show this message\n\n"
-    "🔒 Pages you add are private. Nobody else can see them or get their alerts."
-)
-
-GUIDE = (
-    "<b>How to add a page</b>\n"
-    "1. Open the website in your browser and find the page that <b>lists the notices</b>. It is usually called Notice, Circular, Latest News, Recruitment, Registration or Entries.\n"
-    "2. Copy the link from the address bar. Use the list page, not only the home page.\n"
-    "3. Tap <b>➕ Add a site</b> in the menu (/menu) and send me the link. Or send it in one message:\n"
-    "<code>/watch https://example.gov.in/notices</code>\n"
-    "You can add your own name at the end: <code>/watch https://example.gov.in/notices My district</code>\n"
-    "4. I open the page at once and tell you if it works. After that I message you only when a <b>NEW</b> link appears there (checked every minute).\n\n"
-    "<b>Remove or see your pages</b>\n"
-    "/sites - your list\n"
-    "/unwatch 1 - remove number 1\n"
-    "You can add up to 5 pages.\n\n"
-    "<b>Which pages to add</b>\n"
-    "• The Notice or Circular page of the association that runs your event (state or district athletics association, school sports board).\n"
-    "• Sports Authority of India: sportsauthorityofindia.nic.in\n"
-    "• Khelo India: kheloindia.gov.in\n"
-    "• Your college, university or exam board notice page.\n"
-    "• Do not add the Bihar and Athletics Federation pages: I already watch them for everyone (see /sites).\n\n"
-    "<b>If I say it does not work</b>\n"
-    "• The page must show links in plain view. A login page or a page that only shows pictures cannot be watched.\n"
-    "• Try the notice list page instead of the home page.\n"
-    "• Only public websites work.\n\n"
-    "🔒 Your pages are private. Nobody else can see them or get their alerts."
-)
-
-
-def ensure_profile(tg, state):
-    """Sets the bot intro (shown before Start) and the command menu, only when it changed."""
-    stamp = json.dumps(PROFILE, sort_keys=True)
-    if state.get("profile") == stamp:
-        return
-    ok = True
-    for method, params in (
-        ("setMyDescription", {"description": PROFILE["description"]}),
-        ("setMyShortDescription", {"short_description": PROFILE["short_description"]}),
-        ("setMyCommands", {"commands": PROFILE["commands"]}),
-    ):
-        ok = bool(tg.call(method, **params).get("ok")) and ok
-    if ok:
-        state["profile"] = stamp
-
 
 def esc(text):
     return html.escape(str(text), quote=True)
 
 
-def sites_text(sites):
-    return "\n".join(f"• <a href=\"{esc(s['url'])}\">{esc(s['name'])}</a>" for s in sites)
-
-
-def my_sites(state, chat):
-    return state.setdefault("user_sites", {}).get(str(chat), [])
-
-
-def sites_reply(state, sites, chat):
-    """The common pages, then the pages of this person only."""
-    text = "<b>Common pages</b> (for everyone, checked every minute)\n" + sites_text(sites)
-    mine = my_sites(state, chat)
-    text += "\n\n<b>Your pages</b> (private, only you see them)\n"
-    if mine:
-        text += "\n".join(f"{i}. <a href=\"{esc(p['url'])}\">{esc(p['name'])}</a>" + (" 🔕 stopped" if p.get("paused") else "") for i, p in enumerate(mine, 1))
-        text += "\n\nRemove one with /unwatch 1"
-    else:
-        text += "None yet. Tap ➕ Add a site in /menu."
-    return text
-
-
-def status_text(state, sites, chat):
-    when = state.get("last_check")
-    if when:
-        mins = max(0, int((time.time() - when) // 60))
-        last = "just now" if mins == 0 else f"{mins} minute{'s' if mins != 1 else ''} ago"
-    else:
-        last = "checking now"
-    mine = "subscribed ✅" if chat in state["chats"] else "not subscribed (send /start)"
-    return (f"<b>Bot is running</b> ✅\nLast check of the pages: {last}\nYou: {mine}\n"
-            f"Common pages: {len(sites)}\nYour own pages: {len(my_sites(state, chat))}\n\n"
-            "If the last check is more than 10 minutes ago, send /status again after 2 minutes: the checker restarts itself.")
-
-
-# ---------- pages added by people ----------
-def normalize_url(raw):
-    raw = raw.strip().strip("<>")
-    if not raw or re.search(r"\s", raw):
-        raise ValueError("send one link")
-    if len(raw) > 300:
-        raise ValueError("that link is too long")
-    if "://" not in raw:
-        raw = "https://" + raw
-    parts = urllib.parse.urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.hostname or "." not in parts.hostname:
-        raise ValueError("that does not look like a website link")
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, ""))
-
-
-def site_id(url):
-    return "u" + hashlib.sha1(url.encode()).hexdigest()[:10]
-
-
-def why(err):
-    if isinstance(err, urllib.error.HTTPError):
-        return f"the website answered with error {err.code}"
-    if isinstance(err, (urllib.error.URLError, OSError)):
-        return "the website did not answer"
-    if isinstance(err, ValueError):
-        return str(err)
-    return "something went wrong"
-
-
-def add_page(state, sites, chat, arg):
-    """Adds a page for one person. Returns the reply text."""
-    if chat not in state["chats"]:
-        return "Send /start first, then add your page."
-    if not arg.strip():
-        return "Send the link after the command, like this:\n<code>/watch https://example.gov.in/notices</code>\n\nSend /guide for the full steps."
-    link, _, label = arg.strip().partition(" ")
-    try:
-        url = normalize_url(link)
-    except ValueError as err:
-        return f"❌ {esc(err)}. Example:\n<code>/watch https://example.gov.in/notices</code>"
-    sid = site_id(url)
-    mine = my_sites(state, chat)
-    if any(p["id"] == sid for p in mine):
-        return "You already watch this page. Send /sites to see your list."
-    if any(s["url"].rstrip("/").lower() == url.rstrip("/").lower() for s in sites):
-        return "I already watch this page for everyone, so you will get its alerts. Send /sites to see the list."
-    if len(mine) >= MAX_USER_SITES:
-        return f"You can add up to {MAX_USER_SITES} pages. Remove one first with /unwatch 1 (see /sites)."
-    taken = {p["id"] for items in state["user_sites"].values() for p in items}
-    if sid not in taken and len(taken) >= MAX_USER_PAGES:
-        return "The bot has too many added pages right now, so I cannot add more. Please try again later."
-    name = " ".join("".join(ch for ch in label if ch.isprintable()).split())[:40] or (urllib.parse.urlsplit(url).hostname or url).removeprefix("www.")
-    page = {"id": sid, "name": name, "url": url, "user": True}
-    try:
-        current = read_site(page)
-    except BrowserPending:
-        return "⏳ This page needs my browser, and it is still starting. Send the same /watch again in 2 minutes."
-    except Exception as err:
-        return (f"❌ I could not open that page: {esc(why(err))}.\nCheck the link, or try the notice list page. Send /guide for help.")
-    if not current:
-        return ("❌ I opened the page but found no links on it. It may need a login or load its list in a way I cannot read. "
-                "Try the notice list page. Send /guide for help.")
-    state["user_sites"].setdefault(str(chat), []).append({"id": sid, "name": name, "url": url})
-    state["seen"].setdefault(sid, list(current)[-MAX_SEEN:])
-    state["fails"][sid] = 0
-    return (f"✅ <b>Added:</b> {esc(name)}\nI found {len(current)} links there now and remembered them. "
-            "From now on I message you only when a <b>NEW</b> link appears (checked every minute, usually 1 to 2 minutes after it is published).\n"
-            "Only you can see this page. Send /sites to see your list.")
-
-
-def remove_page(state, chat, arg):
-    mine = my_sites(state, chat)
-    arg = arg.strip().lower()
-    if not mine:
-        return "You have no pages of your own. Send /guide to see how to add one."
-    if arg == "all":
-        gone = list(mine)
-    elif arg.isdigit() and 1 <= int(arg) <= len(mine):
-        gone = [mine[int(arg) - 1]]
-    else:
-        return "Send the number of the page, like <code>/unwatch 1</code>. Send /sites to see the numbers."
-    state["user_sites"][str(chat)] = [p for p in mine if p not in gone]
-    if not state["user_sites"][str(chat)]:
-        del state["user_sites"][str(chat)]
-    still = {p["id"] for items in state["user_sites"].values() for p in items}
-    for p in gone:
-        if p["id"] not in still:       # nobody else watches it: forget it
-            state["seen"].pop(p["id"], None)
-            state["fails"].pop(p["id"], None)
-    return "Removed: " + ", ".join(esc(p["name"]) for p in gone)
-
-
-# ---------- buttons ----------
-AWAIT_SECONDS = 600     # how long the bot waits for a link after "Add a site"
-
-
-def btn(text, data):
-    return {"text": text, "callback_data": data}
-
-
-def link_btn(text, url):
-    return {"text": text, "url": url}
-
-
-def keyboard(*rows):
-    return {"inline_keyboard": [list(r) for r in rows if r]}
-
-
-BACK = btn("⬅️ Menu", "menu")
-
-
-def short(text, n=26):
-    text = str(text)
-    return text if len(text) <= n else text[:n - 1] + "…"
-
-
-def menu_screen(state, sites, chat):
-    mine = my_sites(state, chat)
-    if chat in state["chats"]:
-        text = ("👋 <b>Notice Watch</b>\nI watch sports and athletics pages and message you when something <b>new</b> is published.\n\n"
-                "👉 Tap a button below.\n"
-                "⏱ I reply within seconds. New notices reach you usually 1 to 2 minutes after they appear (I check every minute).")
-        markup = keyboard(
-            [btn(f"📋 My sites ({len(mine)})", "mine"), btn(f"🌐 Common sites ({len(sites)})", "common")],
-            [btn("➕ Add a site", "add"), btn("📊 Status", "status")],
-            [btn("📖 Guide", "guide"), btn("ℹ️ Help", "help")],
-            [btn("🔕 Stop alerts", "stop")])
-    else:
-        text = ("👋 <b>Notice Watch</b>\nAlerts are <b>off</b>.\n\n👉 Tap <b>Turn on alerts</b> to get a message when a new notice, circular or registration is published.")
-        markup = keyboard([btn("🔔 Turn on alerts", "start")], [btn("🌐 Common sites", "common"), btn("📖 Guide", "guide")])
-    return text, markup
-
-
-def mine_screen(state, sites, chat, both=False):
-    """Your private pages (and, for /sites, the common pages too), with a remove button for each of yours."""
-    mine = my_sites(state, chat)
-    if both:
-        text = sites_reply(state, sites, chat)
-    else:
-        text = "📋 <b>Your sites</b> (private, only you see them)\n"
-        text += ("\n".join(f"{i}. <a href=\"{esc(p['url'])}\">{esc(p['name'])}</a>" + (" 🔕 stopped" if p.get("paused") else "") for i, p in enumerate(mine, 1))
-                 if mine else "None yet.\n\n👉 Tap <b>➕ Add a site</b> and send me a link.")
-    rows = [[btn(f"🗑 Remove {i}: {short(p['name'])}", "rm:" + p["id"])] for i, p in enumerate(mine, 1)]
-    rows.append([btn("➕ Add a site", "add"), BACK])
-    return text, keyboard(*rows)
-
-
-def stop_screen(state, chat):
-    """Choose which of your own sites to stop (or start again), or stop everything."""
-    mine = my_sites(state, chat)
-    text = "🔕 <b>Stop alerts</b>\n"
-    rows = []
-    if mine:
-        text += "👉 Tap a site to <b>stop</b> its alerts. Tap it again to start them again.\n✅ alerts on   🔕 alerts stopped"
-        for p in mine:
-            rows.append([btn(("🔕 " if p.get("paused") else "✅ ") + short(p["name"], 40), "tg:" + p["id"])])
-    else:
-        text += "You have no sites of your own yet. You can stop all alerts below."
-    rows.append([btn("🔕 Stop ALL alerts", "stopall")])
-    rows.append([BACK])
-    return text, keyboard(*rows)
-
-
-def common_screen(sites):
-    text = "🌐 <b>Common sites</b> (for everyone, checked every minute)\n👉 Tap a site to open it."
-    rows = [[link_btn("🔗 " + short(s["name"], 40), s.get("view") or s["url"])] for s in sites]
-    rows.append([BACK])
-    return text, keyboard(*rows)
-
-
-def add_screen():
-    text = ("➕ <b>Add a site</b>\n\n👉 <b>Send me the link now.</b> Copy it from your browser's address bar.\n"
-            "Use the page that <b>lists the notices</b>, not only the home page.\n"
-            "Example: <code>https://example.gov.in/notices</code>\n"
-            "You can write a name after the link.\n\n"
-            "⏱ I open it at once and tell you in a few seconds if it works.")
-    return text, keyboard([btn("❌ Cancel", "cancel")])
-
-
-def screen(name, state, sites, chat):
-    """(text, buttons) for a button or command, or None for an unknown one."""
-    if name == "menu":
-        return menu_screen(state, sites, chat)
-    if name == "mine":
-        return mine_screen(state, sites, chat)
-    if name == "sites":
-        return mine_screen(state, sites, chat, both=True)
-    if name == "common":
-        return common_screen(sites)
-    if name == "stop":
-        return stop_screen(state, chat)
-    if name == "add":
-        return add_screen()
-    if name == "status":
-        return status_text(state, sites, chat), keyboard([btn("🔄 Refresh", "status"), BACK])
-    if name == "guide":
-        return GUIDE, keyboard([btn("➕ Add a site", "add"), BACK])
-    if name == "help":
-        return HELP, keyboard([BACK])
-
-
-def subscribe(state, chat):
-    if chat not in state["chats"]:
-        state["chats"].append(chat)
-
-
-def unsubscribe(state, chat):
-    state["chats"] = [c for c in state["chats"] if c != chat]
-    state.setdefault("awaiting", {}).pop(str(chat), None)
-
-
-STOPPED = ("🔕 <b>Stopped.</b> You will get no more messages. Your own sites are kept, but not checked.\n"
-           "👉 Tap <b>Turn on alerts</b> any time (I reply within seconds).")
-
-
-def is_waiting(state, chat):
-    waiting = state.setdefault("awaiting", {})
-    since = waiting.get(str(chat))
-    if since is not None and time.time() - since > AWAIT_SECONDS:
-        waiting.pop(str(chat), None)
-        return False
-    return since is not None
-
-
-def add_and_reply(tg, state, sites, chat, text):
-    """The person sent a link: add it, say what happened, and offer the next step."""
-    reply = add_page(state, sites, chat, text)
-    if reply.startswith("✅"):
-        state.setdefault("awaiting", {}).pop(str(chat), None)
-        tg.send(chat, reply, keyboard([btn("➕ Add another", "add"), btn("📋 My sites", "mine")], [BACK]))
-    elif is_waiting(state, chat):
-        tg.send(chat, reply + "\n\n👉 Send another link to try again, or tap Cancel.", keyboard([btn("❌ Cancel", "cancel")]))
-    else:
-        tg.send(chat, reply, keyboard([btn("➕ Add a site", "add"), BACK]))
-
-
-def handle_button(tg, state, sites, query):
-    message = query.get("message") or {}
-    chat_info = message.get("chat") or {}
-    chat, mid, data = chat_info.get("id"), message.get("message_id"), str(query.get("data") or "")
-    tg.answer(query.get("id"))
-    if chat is None or mid is None or chat_info.get("type", "private") != "private":
-        return
-
-    def show(name):
-        shown = screen(name, state, sites, chat)
-        if shown and not tg.edit(chat, mid, *shown):
-            tg.send(chat, *shown)
-
-    waiting = state.setdefault("awaiting", {})
-    if data in ("start", "stop", "stopall", "menu", "mine", "common", "status", "guide", "help", "cancel") or data.startswith("tg:"):
-        waiting.pop(str(chat), None)
-    if data == "start":
-        subscribe(state, chat)
-        show("menu")
-    elif data == "stop":
-        show("stop")
-    elif data.startswith("tg:"):
-        for p in my_sites(state, chat):
-            if p["id"] == data[3:]:
-                if p.get("paused"):
-                    p.pop("paused")
-                else:
-                    p["paused"] = True
-        show("stop")
-    elif data == "stopall":
-        unsubscribe(state, chat)
-        if not tg.edit(chat, mid, STOPPED, keyboard([btn("🔔 Turn on alerts", "start")])):
-            tg.send(chat, STOPPED, keyboard([btn("🔔 Turn on alerts", "start")]))
-    elif data == "cancel":
-        show("menu")
-    elif data == "add":
-        if chat not in state["chats"]:
-            tg.send(chat, "👉 First turn on alerts, then add your site.", keyboard([btn("🔔 Turn on alerts", "start")]))
-            return
-        waiting[str(chat)] = time.time()
-        tg.send(chat, *add_screen())           # a new message, so the person can answer right under it
-    elif data.startswith("rm:"):
-        ids = [p["id"] for p in my_sites(state, chat)]
-        if data[3:] in ids:
-            remove_page(state, chat, str(ids.index(data[3:]) + 1))
-        show("mine")
-    else:
-        show(data)
-
-
-def handle_commands(tg, state, sites, wait=0):
-    for upd in tg.updates(state["offset"], wait):
-        state["offset"] = max(state["offset"], upd["update_id"] + 1)
-        try:
-            handle_update(tg, state, sites, upd)
-        except Exception as err:   # one bad message must never stop the bot (it is already marked as read)
-            print(f"update {upd.get('update_id')} failed: {type(err).__name__}: {err}", file=sys.stderr)
-
-
-def handle_update(tg, state, sites, upd):
-    if upd.get("callback_query"):
-        handle_button(tg, state, sites, upd["callback_query"])
-        return
-    msg = upd.get("message") or {}
-    chat_info = msg.get("chat") or {}
-    chat = chat_info.get("id")
-    raw = (msg.get("text") or "").strip()
-    if chat is None or not raw or chat_info.get("type", "private") != "private":
-        return                       # only private chats, so nobody else can see a person's pages
-    if not raw.startswith("/"):
-        if is_waiting(state, chat) or re.match(r"https?://", raw, re.I):
-            add_and_reply(tg, state, sites, chat, raw)       # the link after "Add a site" (or a link sent on its own)
-        else:
-            tg.send(chat, *menu_screen(state, sites, chat))
-        return
-    head, _, arg = raw.partition(" ")
-    cmd = head.split("@")[0].lower()
-    arg = arg.strip()
-    state.setdefault("awaiting", {}).pop(str(chat), None)
-    if cmd in ("/start", "/subscribe"):
-        subscribe(state, chat)
-        tg.send(chat, "✅ <b>You are subscribed.</b>\n⏱ I reply within seconds. You get a message only when something <b>new</b> is published, usually 1 to 2 minutes after it appears.\n\n" + menu_screen(state, sites, chat)[0],
-                menu_screen(state, sites, chat)[1])
-    elif cmd in ("/stop", "/unsubscribe"):
-        unsubscribe(state, chat)
-        tg.send(chat, STOPPED, keyboard([btn("🔔 Turn on alerts", "start")]))
-    elif cmd in ("/menu", "/cancel"):
-        tg.send(chat, *menu_screen(state, sites, chat))
-    elif cmd in ("/sites", "/status", "/guide", "/help"):
-        tg.send(chat, *screen(cmd[1:], state, sites, chat))
-    elif cmd == "/watch":
-        reply = add_page(state, sites, chat, arg)
-        tg.send(chat, reply, keyboard([btn("📋 My sites", "mine"), BACK]) if reply.startswith("✅") else keyboard([btn("➕ Add a site", "add"), BACK]))
-    elif cmd == "/unwatch":
-        tg.send(chat, remove_page(state, chat, arg), keyboard([btn("📋 My sites", "mine"), BACK]))
-    else:
-        tg.send(chat, *menu_screen(state, sites, chat))
-
 
 # ---------- checking ----------
-def check_site(site, state, current=None):
-    """Returns a list of (url, title) that are new, or None when this was the first look (baseline)."""
-    sid = site["id"]
-    if current is None:
-        current = read_site(site)
+def watch_list(config, sites):
+    """Every page to check, with who gets its alerts: {"id", "name", "url", "to": {chat: name shown to that chat}}.
+    Common pages go to every person with alerts on. A page somebody added goes only to its owners (under their own name for it)."""
+    on = config.on()
+    pages = [dict(s, kind="common", to={c: s["name"] for c in on}) for s in sites]
+    added = []
+    for sid, rec in config.pages.items():
+        to = {c: e.get("name") or rec.get("name", sid) for c, e in config.owners.get(sid, {}).items() if c in on and not e.get("paused")}
+        if to:
+            added.append({"id": sid, "name": rec.get("name", sid), "url": rec["url"], "user": True, "kind": "user", "pending": rec.get("pending", False), "told": rec.get("told", False), "to": to})
+    return pages + added[:MAX_USER_PAGES]
+
+
+BLOCKED_CODES = (403, 429, 503)
+
+
+def classify(err):
+    """(status, http code, short reason) for a failed read."""
+    if isinstance(err, urllib.error.HTTPError):
+        return ("blocked" if err.code in BLOCKED_CODES else "error"), err.code, f"HTTP {err.code}"
+    return "error", None, str(err)[:160] or type(err).__name__
+
+
+def check_site(site, seen, current):
+    """Returns (new, merged): new is a list of (url, title) that are new, or None on the first look (baseline)."""
     if not current:
         raise ValueError("no links found on the page (see the log line above for why)")
-    known = state["seen"].get(sid)
-    state["fails"][sid] = 0
-    merged = (known or []) + [u for u in current if u not in set(known or [])]
-    state["seen"][sid] = merged[-MAX_SEEN:]
+    known = seen.get(site["id"])
+    known_set = set(known or [])
+    merged = ((known or []) + [u for u in current if u not in known_set])[-MAX_SEEN:]
     if known is None:
-        return None
-    known_set = set(known)
-    return [(u, t) for u, t in current.items() if u not in known_set]
+        return None, merged
+    return [(u, t) for u, t in current.items() if u not in known_set], merged
 
 
 def page_label(url):
@@ -863,116 +518,177 @@ def notice_text(site, new):
     return "\n".join(lines)
 
 
-def watch_list(state, sites):
-    """Every page to check, with who gets its alerts: {"id", "name", "url", "to": {chat: name shown to that chat}}.
-    Common pages go to every subscriber. A page somebody added goes only to the people who added it (under their own name for it)."""
-    pages = [dict(s, to={c: s["name"] for c in state["chats"]}) for s in sites]
-    added = {}
-    for chat, items in state.get("user_sites", {}).items():
-        if int(chat) not in state["chats"]:
-            continue                      # not subscribed: nothing is checked or sent for them
-        for item in items:
-            if item.get("paused"):
-                continue                  # the person stopped alerts for this site
-            page = added.setdefault(item["id"], {"id": item["id"], "name": item["name"], "url": item["url"], "user": True, "to": {}})
-            page["to"][int(chat)] = item["name"]
-    return pages + list(added.values())[:MAX_USER_PAGES]
-
 
 def read_all(pages):
-    """Reads the pages a few at a time. Returns {id: (links, error)}."""
+    """Reads the pages a few at a time. Returns {id: (links, error, seconds)}."""
     def one(page):
+        began = time.time()
         try:
-            return page["id"], read_site(page), None
+            return page["id"], read_site(page), None, time.time() - began
         except Exception as err:
-            return page["id"], None, err
+            return page["id"], None, err, time.time() - began
     with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        return {sid: (cur, err) for sid, cur, err in pool.map(one, pages)}
+        return {sid: (cur, err, took) for sid, cur, err, took in pool.map(one, pages)}
 
 
-def check_all(tg, state, sites, today):
-    """Looks at every page once and tells the right people about new links. Returns the number of messages."""
-    outbox = []                       # (chat, text)
-    pages = watch_list(state, sites)
-    results = read_all(pages)
-    for page in pages:
-        sid = page["id"]
-        current, err = results[sid]
-        try:
-            if err:
-                raise err
-            new = check_site(page, state, current)
-        except BrowserPending as e:   # not the page's fault: look again at the next check
-            print(f"[{sid}] waiting: {e}")
-            continue
-        except Exception as e:  # one broken page must not stop the others
-            state["fails"][sid] = state["fails"].get(sid, 0) + 1
-            print(f"[{sid}] failed: {e}", file=sys.stderr)
-            if state["fails"][sid] == FAIL_ALERT:
+
+class Worker:
+    """One checker: reads the people and pages from Redis, checks the pages, sends alerts, writes page health for the dashboard."""
+
+    def __init__(self, r, tg, sites, run_id=""):
+        self.r, self.tg, self.sites = r, tg, sites
+        self.config = Config(r)
+        self.seen = {}                # id -> list of links (loaded when first needed)
+        self.health = {}              # id -> health record
+        self.published = None
+        self.run_id = run_id or str(int(time.time()))
+        self.loaded = False
+
+    def load(self):
+        self.health = {k: loads(v, {}) for k, v in pairs(self.r.cmd("HGETALL", "nw:health")).items()}
+        self.loaded = True
+
+    def need_seen(self, ids):
+        missing = [i for i in ids if i not in self.seen]
+        for i, raw in zip(missing, self.r.pipe([["GET", f"nw:seen:{i}"] for i in missing])):
+            self.seen[i] = loads(raw) if raw else None
+
+    def cycle(self):
+        """Looks at every page once and tells the right people about new links. Returns the number of messages sent."""
+        if not self.loaded:
+            self.load()
+        started = time.time()
+        self.config.refresh()
+        common = [{k: s[k] for k in ("id", "name", "url", "view") if k in s} for s in self.sites]
+        writes = []
+        if common != self.published:
+            writes.append(["SET", "nw:common", json.dumps(common, ensure_ascii=False)])
+            self.published = common
+        pages = watch_list(self.config, self.sites)
+        self.need_seen([p["id"] for p in pages])
+        self.r.pipe(writes + [["HSET", "nw:worker", "phase", "checking", "started", now_ms(), "run", self.run_id,
+                               "checking", json.dumps([{"id": p["id"], "url": p["url"]} for p in pages])]])
+        results = read_all(pages)
+        outbox, events, writes, changed = [], [], [], set()
+        stamp = now_ms()
+        for page in pages:
+            sid = page["id"]
+            current, err, took = results[sid]
+            health = self.health.setdefault(sid, {"fails": 0, "last_ok": None})
+            health.update(id=sid, name=page["name"], url=page["url"], kind=page.get("kind", "common"), watchers=len(page["to"]), last_try=stamp,
+                          rendered=bool(page.get("js") or sid in _render_ids), ms=int(took * 1000))
+            before = health.get("status")
+            try:
+                if err:
+                    raise err
+                new, merged = check_site(page, self.seen, current)
+            except BrowserPending as e:   # not the page's fault: look again at the next check
+                health.update(status="js", error=str(e)[:160])
+                print(f"[{sid}] waiting: {e}")
+                continue
+            except Exception as e:        # one broken page must not stop the others
+                status, code, reason = classify(e)
+                health.update(status=status, http=code, error=reason, fails=health.get("fails", 0) + 1)
+                print(f"[{sid}] failed: {e}", file=sys.stderr)
+                if before in (None, "ok", "pending"):
+                    events.append(("down", f"{page['name']}: {reason}", None))
+                if health["fails"] == FAIL_ALERT:
+                    for chat, name in page["to"].items():
+                        extra = " You can remove it with /unwatch." if page.get("user") else ""
+                        outbox.append((chat, f"⚠️ I cannot read <b>{esc(name)}</b> for a long time. The site may be down or may have blocked me.{extra}"))
+                rec = self.config.pages.get(sid)
+                if page.get("pending") and not page.get("told") and health["fails"] == 3 and rec:
+                    for chat, name in page["to"].items():
+                        outbox.append((chat, f"❌ I could not read <b>{esc(name)}</b> ({esc(reason)}). The site may block me or need a login. Remove it with /unwatch if you do not need it."))
+                    rec["told"] = True
+                    writes += [["HSET", "nw:pages", sid, json.dumps(rec, ensure_ascii=False)], ["INCR", "nw:rev"]]
+                continue
+            if before in ("blocked", "error", "js"):
+                events.append(("recovered", page["name"], None))
+            health.update(status="ok", http=200, error=None, fails=0, last_ok=stamp, links=len(current))
+            if self.seen.get(sid) != merged:
+                self.seen[sid] = merged
+                changed.add(sid)
+            rec = self.config.pages.get(sid)
+            if page.get("pending") and rec:
                 for chat, name in page["to"].items():
-                    extra = " You can remove it with /unwatch." if page.get("user") else ""
-                    outbox.append((chat, f"⚠️ I cannot read <b>{esc(name)}</b> for a long time. The site may be down or may have blocked me.{extra}"))
-            continue
-        if new is None:
-            print(f"[{sid}] first look, remembered the current links")
-        elif len(new) > SUSPICIOUS:
-            print(f"[{sid}] {len(new)} new links at once, treated as a layout change")
-            for chat, name in page["to"].items():
-                outbox.append((chat, f"ℹ️ <b>{esc(name)}</b> changed its page layout, so I cannot tell what is new. Please open it once: {esc(page['url'])}"))
-        elif new:
-            print(f"[{sid}] {len(new)} new")
-            for chat, name in page["to"].items():
-                outbox.append((chat, notice_text(dict(page, name=name), new)))
-    for chat, text in outbox:
-        if chat in state["chats"] and not tg.send(chat, text):
-            state["chats"].remove(chat)
-    state["last_check"] = time.time()
-    state["day"] = today  # one small commit a day keeps the schedule from being paused for inactivity
-    return len(outbox)
+                    outbox.append((chat, f"✅ Now watching <b>{esc(name)}</b>. I found {len(current)} links and remembered them. I message you only when a <b>NEW</b> link appears."))
+                rec["pending"] = False
+                writes += [["HSET", "nw:pages", sid, json.dumps(rec, ensure_ascii=False)], ["INCR", "nw:rev"]]
+                events.append(("watching", f"{page['name']}: {len(current)} links", None))
+            elif new is None:
+                print(f"[{sid}] first look, remembered the current links")
+            elif len(new) > SUSPICIOUS:
+                print(f"[{sid}] {len(new)} new links at once, treated as a layout change")
+                events.append(("layout", f"{page['name']}: {len(new)} new links at once", None))
+                for chat, name in page["to"].items():
+                    outbox.append((chat, f"ℹ️ <b>{esc(name)}</b> changed its page layout, so I cannot tell what is new. Please open it once: {esc(page['url'])}"))
+            elif new:
+                print(f"[{sid}] {len(new)} new")
+                events.append(("alert", f"{page['name']}: {len(new)} new, sent to {len(page['to'])}", None))
+                for chat, name in page["to"].items():
+                    outbox.append((chat, notice_text(dict(page, name=name), new)))
+        sent = 0
+        for chat, text in outbox:
+            if self.tg.send(chat, text):
+                sent += 1
+            else:                         # the person blocked the bot: stop sending to them
+                user = self.config.users.get(chat) or {}
+                user["on"] = False
+                self.config.users[chat] = user
+                writes += [["HSET", "nw:users", chat, json.dumps(user)], ["INCR", "nw:rev"]]
+                events.append(("blocked_bot", "a person blocked the bot, alerts turned off", chat))
+        live = {p["id"] for p in pages}
+        stale = [i for i in self.health if i not in live]
+        for i in stale:
+            self.health.pop(i, None)
+        writes += [["SET", f"nw:seen:{i}", json.dumps(self.seen[i], ensure_ascii=False)] for i in changed]
+        if pages:
+            writes.append(["HSET", "nw:health"] + [x for p in pages for x in (p["id"], json.dumps(self.health[p["id"]], ensure_ascii=False))])
+        if stale:
+            writes.append(["HDEL", "nw:health"] + stale)
+        if sent:
+            writes += [["HINCRBY", "nw:stats", "alerts_total", sent], ["HINCRBY", "nw:stats", "alerts_" + india_day(), sent]]
+        writes += log_cmds(events)
+        writes.append(["HSET", "nw:worker", "phase", "idle", "last_check", now_ms(), "cycle_ms", int((time.time() - started) * 1000), "checking", "[]"])
+        for i in range(0, len(writes), 100):
+            self.r.pipe(writes[i:i + 100])
+        return sent
 
 
-def run(tg, state, sites, today):
-    """One pass: answer waiting messages, then check the pages."""
-    ensure_profile(tg, state)
-    handle_commands(tg, state, sites)
-    return check_all(tg, state, sites, today)
-
-
-def serve(tg, state, sites, seconds, check_every, today, save, clock=time.monotonic):
-    """Stays alive for `seconds`: replies to Telegram within a second or two and checks the pages every `check_every` seconds."""
+def serve(worker, seconds, check_every, clock=time.monotonic, sleep=time.sleep):
+    """Stays alive for `seconds` and checks the pages every `check_every` seconds."""
     end = clock() + seconds
-    next_check = clock()
-    ensure_profile(tg, state)
     sent = 0
     while True:
-        remaining = end - clock()
-        if remaining <= 0:
+        begin = clock()
+        try:
+            sent += worker.cycle()
+        except Exception as err:          # Redis or network trouble: try again at the next check
+            print(f"check failed: {type(err).__name__}: {err}", file=sys.stderr)
+        wait = check_every - (clock() - begin)
+        if clock() + max(wait, 0) >= end - 5:
             break
-        if clock() >= next_check and remaining > 5:
-            sent += check_all(tg, state, sites, today())
-            next_check = clock() + check_every
-        handle_commands(tg, state, sites, wait=int(min(20, max(0, end - clock() - 1))))
-        save(state)
+        sleep(max(wait, 1))
     return sent
 
 
 def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    if not token:
-        sys.exit("TELEGRAM_BOT_TOKEN is not set")
+    url, key = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip(), os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
+    if not token or not url or not key:
+        sys.exit("TELEGRAM_BOT_TOKEN, UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN must be set")
     sys.stdout.reconfigure(line_buffering=True)   # so the Actions log shows lines when they happen
     sites = json.loads(SITES_FILE.read_text("utf-8"))
-    state = load_state()
+    r = Redis(url, key)
+    if import_old_state(r):
+        print("copied the old saved people and pages into Redis")
     if any(site.get("js") for site in sites):
-        start_browser_install()       # ready within about a minute, while the bot already answers messages
+        start_browser_install()       # ready within about a minute
+    worker = Worker(r, Telegram(token), sites, os.environ.get("GITHUB_RUN_ID", ""))
     live = int(os.environ.get("LIVE_SECONDS", "0") or 0)
-    if live > 0:
-        count = serve(Telegram(token), state, sites, live, int(os.environ.get("CHECK_EVERY", "60")),
-                      lambda: datetime.date.today().isoformat(), lambda st: save_state(st))
-    else:
-        count = run(Telegram(token), state, sites, datetime.date.today().isoformat())
-    save_state(state)
-    print(f"done, {count} message(s), {len(state['chats'])} subscriber(s)")
+    count = serve(worker, live, int(os.environ.get("CHECK_EVERY", "60"))) if live > 0 else worker.cycle()
+    print(f"done, {count} message(s), {len(worker.config.on())} subscriber(s)")
 
 
 if __name__ == "__main__":

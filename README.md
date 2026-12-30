@@ -3,13 +3,16 @@
 Watches web pages and sends a **Telegram message** when a new notice or circular link appears.
 Made to catch athlete registration notices (Bihar sports and the Athletics Federation of India), but it works for any page.
 
-It runs free on GitHub Actions. Each run stays alive about 5.5 minutes (it answers Telegram messages within seconds and checks the pages every minute) and queues the next run itself, so there is almost no gap. The 5 minute schedule is only a backup, because GitHub often starts scheduled runs late or not at all. No server, standard library Python only.
+It has two parts that share one free Upstash Redis database (layout in `docs/redis-schema.md`):
+
+- **`web/` (Next.js on Vercel):** the Telegram bot itself. Telegram calls its webhook, so every message and button gets an **instant reply**. It also has the **admin dashboard** at `/admin`: bot health, users, every page being checked and whether it is blocked, and live activity.
+- **`watch.py` (GitHub Actions):** the page checker. Each run stays alive about 5.5 minutes, checks every page every minute, sends the alerts and writes the health of each page back to Redis. It queues the next run itself, so there is almost no gap. The 5 minute schedule is only a backup. Standard library Python only.
 
 ## For the person who wants the alerts
 
 1. Open Telegram and find the bot **@watchmbot**.
 2. Send `/start`.
-3. The bot replies "You are subscribed" within seconds (in rare cases up to about 5 minutes, if GitHub starts the next run late). After that every new notice arrives as a message.
+3. The bot replies "You are subscribed" at once. After that every new notice arrives as a message.
 
 The bot is used with **buttons**: `/start` shows a menu with 📋 My sites, 🌐 Common sites, ➕ Add a site (tap it, then send the link), 📊 Status, 📖 Guide, ℹ️ Help and 🔕 Stop alerts. Each of your own sites has a 🗑 Remove button. The old commands still work: `/start` (get notices), `/guide` (how to add a page and which pages to add), `/watch <link>` (add a page of your own), `/sites` (your pages and the common pages), `/unwatch 1` (remove your page 1), `/status` (is it running, when it last checked), `/stop`, `/help`.
 
@@ -32,22 +35,28 @@ Edit `sites.json`. Each page needs an `id`, a `name` and a `url`.
 
 ## Setup (one time)
 
-1. Create the bot with @BotFather and copy its token.
-2. In this repo: Settings, Secrets and variables, Actions, New repository secret. Add two secrets:
-   - `TELEGRAM_BOT_TOKEN`: the token. Never put the token in a file.
-   - `STATE_KEY`: any long random text (for example 30 random letters and numbers). The saved data (subscribers and the pages people added) is committed to this public repo **encrypted** with this key, so nobody can read it. Keep a copy of the key: if it is lost or changed, delete `state/state.enc` and everybody has to press Start again.
-3. Actions tab, **Watch notices**, Run workflow once. After that each run starts the next one.
+1. Create the bot with @BotFather and copy its token. Never put the token in a file.
+2. Create a free database at upstash.com (Redis). Copy its **REST URL** and **REST token**.
+3. **GitHub secrets** (repo Settings, Secrets and variables, Actions): `TELEGRAM_BOT_TOKEN`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`. Keep `STATE_KEY` (the old key) for the first run only: it lets the checker copy the old people and pages into Redis once.
+4. **Vercel**: import this repo, set **Root Directory** to `web`, and add the environment variables from `web/.env.example`: `TELEGRAM_BOT_TOKEN`, `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (any long random text) and `ADMIN_PASSWORD`. Deploy.
+5. Open `https://<your-app>.vercel.app/admin`, log in, press **Set up Telegram** (it connects the webhook and sets the bot intro and commands).
+6. Actions tab, **Watch notices**, Run workflow once. After that each run starts the next one.
+
+The old `state/state.enc` can be deleted after the first successful run (the dashboard Activity list shows "import: copied ..."). The bot does not poll Telegram any more, so do not run a second copy of the old version.
+
+The dashboard shows the checker as stopped when the last page check is more than 10 minutes old, and Telegram's own webhook status (waiting messages, last error).
 
 ## Notes
 
-- Between two runs there is a gap of roughly 20 to 40 seconds (Telegram keeps waiting messages, so nothing is lost). If the chain ever breaks, the 5 minute schedule starts it again, but GitHub may start that late. Open the Actions tab and press Run workflow to start it by hand. Normally a new notice arrives within about 1 to 2 minutes.
+- Between two runs of the checker there is a gap of roughly 20 to 40 seconds: a new notice that appears then is found at the next check (nothing is lost). Replies in Telegram are never delayed by it. If the chain ever breaks, the 5 minute schedule starts it again, but GitHub may start that late. Open the Actions tab and press Run workflow to start it by hand. Normally a new notice arrives within about 1 to 2 minutes.
 - If a page changes its layout and many links look new at once, you get a single "layout changed" message instead of a flood.
 - If a site cannot be reached for about 4 hours, you get one warning.
-- A small commit is made once a day so GitHub does not pause the schedule for inactivity.
+- GitHub can pause only the 5 minute backup schedule after 60 days without commits; the self-queued chain is not affected. If the dashboard says the checker stopped, press Run workflow once.
 - It reads links only. A notice that is changed inside an existing PDF or a page text without a new link is not detected.
 
 ## Tests
 
 ```bash
-python -m unittest test_watch -v
+python -m unittest test_watch -v      # checker
+cd web && npm install && npm test      # bot + dashboard logic
 ```

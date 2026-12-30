@@ -1,6 +1,6 @@
 name: Watch notices
 
-# Each run stays alive about 5.5 minutes (instant Telegram replies, a page check every minute)
+# Each run stays alive about 5.5 minutes (a page check every minute; Telegram replies come from the Vercel app)
 # and queues the next run itself, so there is almost no gap. The schedule below is only a backup:
 # GitHub often starts scheduled runs late or not at all.
 on:
@@ -29,10 +29,12 @@ jobs:
       - name: Check the secrets
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          STATE_KEY: ${{ secrets.STATE_KEY }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
         run: |
-          if [ -z "$TELEGRAM_BOT_TOKEN" ]; then echo "::error::Add the TELEGRAM_BOT_TOKEN secret"; exit 1; fi
-          if [ -z "$STATE_KEY" ]; then echo "::error::Add the STATE_KEY secret (any long random text). It keeps people's saved pages private."; exit 1; fi
+          for name in TELEGRAM_BOT_TOKEN UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN; do
+            if [ -z "${!name}" ]; then echo "::error::Add the $name secret (see README)"; exit 1; fi
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -41,36 +43,24 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-v1
-      - name: Unlock the saved data
+      - name: Unlock the old saved data (only needed once, to copy people into Redis)
         env:
           STATE_KEY: ${{ secrets.STATE_KEY }}
         run: |
-          if [ -f state/state.enc ]; then
+          if [ -f state/state.enc ] && [ -n "$STATE_KEY" ]; then
             openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:STATE_KEY -in state/state.enc -out state/state.json \
-              || { echo "::error::Cannot unlock state/state.enc. STATE_KEY is not the key that was used before."; exit 1; }
-            python3 -c "import json; json.load(open('state/state.json'))" \
-              || { echo "::error::The unlocked data is not valid. STATE_KEY is not the key that was used before."; exit 1; }
+              || echo "::warning::Cannot unlock state/state.enc (STATE_KEY is not the old key). Old people will not be copied."
           fi
-          if [ -f state/state.json ]; then cp state/state.json "$RUNNER_TEMP/state.before"; else : > "$RUNNER_TEMP/state.before"; fi
       - name: Check pages and send Telegram messages
         run: python watch.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
           LIVE_SECONDS: "330"   # stay alive 5.5 minutes
           CHECK_EVERY: "60"
       - name: Queue the next run
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run watch.yml --ref "${{ github.ref_name }}" || echo "::warning::Could not queue the next run (the 5 minute schedule is the backup)"
-      - name: Save what has been seen (locked)
-        env:
-          STATE_KEY: ${{ secrets.STATE_KEY }}
-        run: |
-          git config user.name "notice-watch"
-          git config user.email "notice-watch@users.noreply.github.com"
-          if [ ! -f state/state.enc ] || ! cmp -s "$RUNNER_TEMP/state.before" state/state.json; then
-            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:STATE_KEY -in state/state.json -out state/state.enc
-          fi
-          git rm -q --cached --ignore-unmatch state/state.json
-          git add state/state.enc
-          git diff --cached --quiet || (git commit -m "Update state" && git pull --rebase -q && git push)
