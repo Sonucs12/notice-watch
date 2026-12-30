@@ -69,6 +69,13 @@ test("a person cannot see another person's pages", async () => {
   assert.equal((await t.store.mine(2)).length, 0);
 });
 
+test("the same page written in different ways is one page", async () => {
+  const t = setup(); await t.say(1, "/start"); await t.say(2, "/start");
+  await t.say(1, "/watch http://www.same.example/notices One"); await t.say(2, "/watch https://same.example/notices Two");
+  assert.equal(await t.store.totalPages(), 1);
+  assert.equal((await t.store.mine(1)).length, 1); assert.equal((await t.store.mine(2)).length, 1);
+});
+
 test("removing the last owner forgets the page", async () => {
   const t = setup(); await t.say(1, "/start"); await t.say(1, "/watch https://a.example/n");
   await t.say(1, "/unwatch 1");
@@ -100,6 +107,8 @@ test("the add-a-site button waits for the next message", async () => {
 test("link and id helpers", async () => {
   assert.equal(normalizeUrl("example.gov.in/notices"), "https://example.gov.in/notices");
   assert.throws(() => normalizeUrl("hello world"));
+  assert.equal(normalizeUrl("http://WWW.Example.gov.in/notices"), normalizeUrl("https://example.gov.in/notices"));
+  assert.equal(normalizeUrl("https://example.gov.in/a?p=1"), "https://example.gov.in/a?p=1");   // path and query are kept
   assert.equal(siteId("https://example.gov.in/notices"), "u" + (await import("node:crypto")).createHash("sha1").update("https://example.gov.in/notices").digest("hex").slice(0, 10));
   for (const ip of ["127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.0.5", "::1", "fd00::1", "::ffff:10.0.0.1"]) assert.equal(isPublicIp(ip), false, ip);
   assert.equal(isPublicIp("93.184.216.34"), true);

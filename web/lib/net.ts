@@ -17,6 +17,9 @@ export function normalizeUrl(raw: string): string {
   }
   if (!["http:", "https:"].includes(u.protocol) || !u.hostname.includes(".")) throw new Error("that does not look like a website link");
   u.hash = "";
+  u.protocol = "https:";                       // http and https are the same page
+  u.hostname = u.hostname.replace(/^www\./, ""); // www.site.in and site.in are the same page
+  if (u.port === "80" || u.port === "443") u.port = "";
   if (!u.pathname) u.pathname = "/";
   return u.toString();
 }

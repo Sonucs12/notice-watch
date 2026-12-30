@@ -10,7 +10,8 @@ async function view(d: Deps, chat: number): Promise<View> {
   return { on: !!user?.on, mine, common, lastCheck: worker.last_check ? Number(worker.last_check) : null, now: d.store.now() };
 }
 
-const sameUrl = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
+const canon = (u: string) => { try { return normalizeUrl(u).replace(/\/+$/, "").toLowerCase(); } catch { return u.replace(/\/+$/, "").toLowerCase(); } };
+const sameUrl = (a: string, b: string) => canon(a) === canon(b);
 
 // Adds a page for one person. Returns the reply text (starts with ✅ when it worked).
 export async function addPage(d: Deps, chat: number, arg: string): Promise<string> {
