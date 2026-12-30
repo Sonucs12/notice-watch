@@ -11,7 +11,7 @@ It runs free on GitHub Actions. Each run stays alive about 5.5 minutes (it answe
 2. Send `/start`.
 3. The bot replies "You are subscribed" within seconds (in rare cases up to about 5 minutes, if GitHub starts the next run late). After that every new notice arrives as a message.
 
-Commands: `/start` (get notices), `/guide` (how to add a page and which pages to add), `/watch <link>` (add a page of your own), `/sites` (your pages and the common pages), `/unwatch 1` (remove your page 1), `/status` (is it running, when it last checked), `/stop`, `/help`.
+The bot is used with **buttons**: `/start` shows a menu with 📋 My sites, 🌐 Common sites, ➕ Add a site (tap it, then send the link), 📊 Status, 📖 Guide, ℹ️ Help and 🔕 Stop alerts. Each of your own sites has a 🗑 Remove button. The old commands still work: `/start` (get notices), `/guide` (how to add a page and which pages to add), `/watch <link>` (add a page of your own), `/sites` (your pages and the common pages), `/unwatch 1` (remove your page 1), `/status` (is it running, when it last checked), `/stop`, `/help`.
 
 **Your own pages are private.** Only the person who added a page sees it in `/sites` and gets its alerts. Nobody sees other people's pages, names or how many people use the bot. Limits: 5 pages per person, 40 added pages in total, public websites only (local and internal addresses are refused), private chats only.
 

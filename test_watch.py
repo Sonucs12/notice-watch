@@ -25,9 +25,17 @@ class FakeTelegram:
         self.waits = getattr(self, "waits", []) + [wait]
         return [u for u in self._updates if u["update_id"] >= offset]
 
-    def send(self, chat, text):
+    def send(self, chat, text, markup=None):
         self.sent.append((chat, text))
+        self.markups = getattr(self, "markups", []) + [markup]
         return True
+
+    def edit(self, chat, message_id, text, markup=None):
+        self.edited = getattr(self, "edited", []) + [(chat, message_id, text, markup)]
+        return True
+
+    def answer(self, callback_id, text=""):
+        self.answered = getattr(self, "answered", []) + [callback_id]
 
     def call(self, method, **params):
         self.calls = getattr(self, "calls", []) + [method]
@@ -170,7 +178,7 @@ class Flow(unittest.TestCase):
         tg = FakeTelegram(ups)
         watch.handle_commands(tg, state, self.sites)
         self.assertEqual(state["chats"], [79])
-        self.assertTrue(any("/stop" in text and "Commands" in text for _, text in tg.sent))
+        self.assertTrue(any("subscribed" in text for _, text in tg.sent))
         self.assertEqual(state["offset"], 14)
 
 
@@ -364,6 +372,128 @@ class NoticeText(unittest.TestCase):
 
     def test_long_page_address_is_shortened(self):
         self.assertLessEqual(len(watch.page_label("https://a.example/" + "x" * 200)), 55)
+
+
+def labels(markup):
+    return [b["text"] for row in markup["inline_keyboard"] for b in row]
+
+
+def data(markup):
+    return [b.get("callback_data") for row in markup["inline_keyboard"] for b in row]
+
+
+class Buttons(unittest.TestCase):
+    def setUp(self):
+        self.sites = [{"id": "a", "name": "Common one", "url": "https://common.example/"},
+                      {"id": "b", "name": "Feed", "url": "https://c.example/wp-json/x", "view": "https://c.example/"}]
+        self.state = {"offset": 0, "chats": [], "seen": {}, "fails": {}, "day": ""}
+        self.n = 0
+        watch.read_site = lambda site: {"https://mine.example/n/1": "Mine one"}
+
+    def run_updates(self, *updates):
+        ups = []
+        for u in updates:
+            self.n += 1
+            ups.append(dict(u, update_id=self.n))
+        tg = FakeTelegram(ups)
+        watch.handle_commands(tg, self.state, self.sites)
+        return tg
+
+    def text(self, chat, text):
+        return {"message": {"chat": {"id": chat, "type": "private"}, "text": text}}
+
+    def tap(self, chat, what, mid=5, kind="private"):
+        return {"callback_query": {"id": "cb", "data": what, "message": {"message_id": mid, "chat": {"id": chat, "type": kind}}}}
+
+    def test_start_shows_menu_with_icons(self):
+        tg = self.run_updates(self.text(1, "/start"))
+        self.assertEqual(self.state["chats"], [1])
+        shown = labels(tg.markups[0])
+        for want in ("📋 My sites (0)", "🌐 Common sites (2)", "➕ Add a site", "📊 Status", "📖 Guide", "🔕 Stop alerts"):
+            self.assertIn(want, shown)
+        self.assertIn("👉", tg.sent[0][1])
+
+    def test_unsubscribed_menu_offers_turn_on(self):
+        tg = self.run_updates(self.text(1, "hello"))
+        self.assertIn("🔔 Turn on alerts", labels(tg.markups[0]))
+        tg = self.run_updates(self.tap(1, "start"))
+        self.assertEqual(self.state["chats"], [1])
+        self.assertIn("➕ Add a site", labels(tg.edited[0][3]))
+        self.assertEqual(tg.answered, ["cb"])               # the button spinner is stopped
+
+    def test_add_a_site_with_a_button_then_the_link(self):
+        self.run_updates(self.text(1, "/start"))
+        tg = self.run_updates(self.tap(1, "add"))
+        self.assertIn("Send me the link", tg.sent[0][1])
+        self.assertIn("❌ Cancel", labels(tg.markups[0]))
+        tg = self.run_updates(self.text(1, "https://mine.example/n Club page"))
+        self.assertIn("Added", tg.sent[0][1])
+        self.assertIn("➕ Add another", labels(tg.markups[0]))
+        self.assertEqual(self.state["user_sites"]["1"][0]["name"], "Club page")
+        self.assertEqual(self.state.get("awaiting"), {})
+        # a plain message after that is no longer taken as a link
+        tg = self.run_updates(self.text(1, "mine.example/other"))
+        self.assertNotIn("Added", tg.sent[0][1])
+
+    def test_wrong_link_keeps_waiting(self):
+        self.run_updates(self.text(1, "/start"), self.tap(1, "add"))
+        tg = self.run_updates(self.text(1, "not a link"))
+        self.assertIn("❌", tg.sent[0][1])
+        self.assertIn("Cancel", " ".join(labels(tg.markups[0])))
+        self.assertIn("1", self.state["awaiting"])
+        self.run_updates(self.tap(1, "cancel"))
+        self.assertEqual(self.state["awaiting"], {})
+
+    def test_waiting_expires(self):
+        self.run_updates(self.text(1, "/start"), self.tap(1, "add"))
+        self.state["awaiting"]["1"] -= watch.AWAIT_SECONDS + 5
+        tg = self.run_updates(self.text(1, "mine.example/x"))
+        self.assertNotIn("Added", tg.sent[0][1])             # shows the menu instead
+
+    def test_my_sites_and_remove_button(self):
+        self.run_updates(self.text(1, "/start"), self.text(1, "/watch https://mine.example/n Mine"))
+        tg = self.run_updates(self.tap(1, "mine"))
+        text, markup = tg.edited[0][2], tg.edited[0][3]
+        self.assertIn("1. ", text)
+        rm = [d for d in data(markup) if d and d.startswith("rm:")]
+        self.assertEqual(len(rm), 1)
+        self.assertLessEqual(len(rm[0].encode()), 64)
+        tg = self.run_updates(self.tap(1, rm[0]))
+        self.assertEqual(self.state["user_sites"], {})
+        self.assertIn("None yet", tg.edited[0][2])
+
+    def test_common_sites_open_the_readable_page(self):
+        tg = self.run_updates(self.tap(1, "common"))
+        urls = [b.get("url") for row in tg.edited[0][3]["inline_keyboard"] for b in row]
+        self.assertIn("https://common.example/", urls)
+        self.assertIn("https://c.example/", urls)
+        self.assertNotIn("https://c.example/wp-json/x", urls)
+
+    def test_buttons_of_other_people_show_only_their_own(self):
+        self.run_updates(self.text(1, "/start"), self.text(2, "/start"), self.text(1, "/watch https://mine.example/n Secret"))
+        tg = self.run_updates(self.tap(2, "mine"))
+        self.assertNotIn("mine.example", tg.edited[0][2])
+        self.assertNotIn("Secret", " ".join(labels(tg.edited[0][3])))
+        rm = [d for d in data(self.run_updates(self.tap(1, "mine")).edited[0][3]) if d and d.startswith("rm:")][0]
+        self.run_updates(self.tap(2, rm))                      # somebody else's id changes nothing
+        self.assertEqual(len(self.state["user_sites"]["1"]), 1)
+
+    def test_stop_and_groups(self):
+        self.run_updates(self.text(1, "/start"))
+        tg = self.run_updates(self.tap(1, "stop"))
+        self.assertEqual(self.state["chats"], [])
+        self.assertIn("Turn on alerts", " ".join(labels(tg.edited[0][3])))
+        tg = self.run_updates(self.tap(1, "start", kind="group"))
+        self.assertEqual(self.state["chats"], [])             # buttons in groups are ignored
+
+    def test_button_texts_fit_telegram(self):
+        self.run_updates(self.text(1, "/start"), self.text(1, "/watch https://mine.example/n " + "N" * 40))
+        for name in ("menu", "mine", "common", "status", "guide", "help", "add", "sites"):
+            text, markup = watch.screen(name, self.state, self.sites, 1)
+            self.assertLess(len(text), 3800)
+            for row in markup["inline_keyboard"]:
+                for b in row:
+                    self.assertLessEqual(len(b.get("callback_data", "").encode()), 64)
 
 
 if __name__ == "__main__":
