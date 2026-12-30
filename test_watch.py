@@ -480,7 +480,7 @@ class Buttons(unittest.TestCase):
 
     def test_stop_and_groups(self):
         self.run_updates(self.text(1, "/start"))
-        tg = self.run_updates(self.tap(1, "stop"))
+        tg = self.run_updates(self.tap(1, "stopall"))
         self.assertEqual(self.state["chats"], [])
         self.assertIn("Turn on alerts", " ".join(labels(tg.edited[0][3])))
         tg = self.run_updates(self.tap(1, "start", kind="group"))
@@ -494,6 +494,48 @@ class Buttons(unittest.TestCase):
             for row in markup["inline_keyboard"]:
                 for b in row:
                     self.assertLessEqual(len(b.get("callback_data", "").encode()), 64)
+
+
+class StopPerSite(unittest.TestCase):
+    def setUp(self):
+        Buttons.setUp(self)
+        self.pages = {"https://mine.example/n/1": "Mine one"}
+        watch.read_site = lambda site: dict(self.pages) if site.get("user") else {"https://common.example/1": "C"}
+        self.run_updates = lambda *u: Buttons.run_updates(self, *u)
+        self.text = lambda c, t: Buttons.text(self, c, t)
+        self.tap = lambda c, w, mid=5, kind="private": Buttons.tap(self, c, w, mid, kind)
+        self.run_updates(self.text(1, "/start"), self.text(1, "/watch https://mine.example/a First"), self.text(1, "/watch https://mine.example/b Second"))
+
+    def test_stop_button_lists_my_sites_and_does_not_stop_yet(self):
+        tg = self.run_updates(self.tap(1, "stop"))
+        self.assertEqual(self.state["chats"], [1])
+        shown = labels(tg.edited[0][3])
+        self.assertIn("✅ First", shown)
+        self.assertIn("✅ Second", shown)
+        self.assertIn("🔕 Stop ALL alerts", shown)
+
+    def test_one_site_can_be_stopped_and_started_again(self):
+        first = [d for d in data(self.run_updates(self.tap(1, "stop")).edited[0][3]) if d.startswith("tg:")][0]
+        tg = self.run_updates(self.tap(1, first))
+        self.assertIn("🔕 First", labels(tg.edited[0][3]))
+        self.assertTrue(self.state["user_sites"]["1"][0]["paused"])
+        ids = [p["id"] for p in watch.watch_list(self.state, self.sites)]
+        self.assertNotIn(first[3:], ids)                       # not checked, so no alerts
+        self.assertEqual(len(ids), len(self.sites) + 1)        # the other site and the common ones stay on
+        self.assertIn("🔕 stopped", self.run_updates(self.text(1, "/sites")).sent[0][1])
+        tg = self.run_updates(self.tap(1, first))
+        self.assertNotIn("paused", self.state["user_sites"]["1"][0])
+        self.assertIn(first[3:], [p["id"] for p in watch.watch_list(self.state, self.sites)])
+
+    def test_stop_all_and_other_people(self):
+        self.run_updates(self.text(2, "/start"))
+        first = [d for d in data(self.run_updates(self.tap(1, "stop")).edited[0][3]) if d.startswith("tg:")][0]
+        self.run_updates(self.tap(2, first))                   # somebody else's tap changes nothing of mine
+        self.assertNotIn("paused", self.state["user_sites"]["1"][0])
+        tg = self.run_updates(self.tap(2, "stop"))
+        self.assertNotIn("First", " ".join(labels(tg.edited[0][3])))
+        self.run_updates(self.tap(1, "stopall"))
+        self.assertEqual(self.state["chats"], [2])
 
 
 if __name__ == "__main__":

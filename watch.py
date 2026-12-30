@@ -468,7 +468,7 @@ def sites_reply(state, sites, chat):
     mine = my_sites(state, chat)
     text += "\n\n<b>Your pages</b> (private, only you see them)\n"
     if mine:
-        text += "\n".join(f"{i}. <a href=\"{esc(p['url'])}\">{esc(p['name'])}</a>" for i, p in enumerate(mine, 1))
+        text += "\n".join(f"{i}. <a href=\"{esc(p['url'])}\">{esc(p['name'])}</a>" + (" 🔕 stopped" if p.get("paused") else "") for i, p in enumerate(mine, 1))
         text += "\n\nRemove one with /unwatch 1"
     else:
         text += "None yet. Tap ➕ Add a site in /menu."
@@ -628,10 +628,26 @@ def mine_screen(state, sites, chat, both=False):
         text = sites_reply(state, sites, chat)
     else:
         text = "📋 <b>Your sites</b> (private, only you see them)\n"
-        text += ("\n".join(f"{i}. <a href=\"{esc(p['url'])}\">{esc(p['name'])}</a>" for i, p in enumerate(mine, 1))
+        text += ("\n".join(f"{i}. <a href=\"{esc(p['url'])}\">{esc(p['name'])}</a>" + (" 🔕 stopped" if p.get("paused") else "") for i, p in enumerate(mine, 1))
                  if mine else "None yet.\n\n👉 Tap <b>➕ Add a site</b> and send me a link.")
     rows = [[btn(f"🗑 Remove {i}: {short(p['name'])}", "rm:" + p["id"])] for i, p in enumerate(mine, 1)]
     rows.append([btn("➕ Add a site", "add"), BACK])
+    return text, keyboard(*rows)
+
+
+def stop_screen(state, chat):
+    """Choose which of your own sites to stop (or start again), or stop everything."""
+    mine = my_sites(state, chat)
+    text = "🔕 <b>Stop alerts</b>\n"
+    rows = []
+    if mine:
+        text += "👉 Tap a site to <b>stop</b> its alerts. Tap it again to start them again.\n✅ alerts on   🔕 alerts stopped"
+        for p in mine:
+            rows.append([btn(("🔕 " if p.get("paused") else "✅ ") + short(p["name"], 40), "tg:" + p["id"])])
+    else:
+        text += "You have no sites of your own yet. You can stop all alerts below."
+    rows.append([btn("🔕 Stop ALL alerts", "stopall")])
+    rows.append([BACK])
     return text, keyboard(*rows)
 
 
@@ -661,6 +677,8 @@ def screen(name, state, sites, chat):
         return mine_screen(state, sites, chat, both=True)
     if name == "common":
         return common_screen(sites)
+    if name == "stop":
+        return stop_screen(state, chat)
     if name == "add":
         return add_screen()
     if name == "status":
@@ -720,12 +738,22 @@ def handle_button(tg, state, sites, query):
             tg.send(chat, *shown)
 
     waiting = state.setdefault("awaiting", {})
-    if data in ("start", "stop", "menu", "mine", "common", "status", "guide", "help", "cancel"):
+    if data in ("start", "stop", "stopall", "menu", "mine", "common", "status", "guide", "help", "cancel") or data.startswith("tg:"):
         waiting.pop(str(chat), None)
     if data == "start":
         subscribe(state, chat)
         show("menu")
     elif data == "stop":
+        show("stop")
+    elif data.startswith("tg:"):
+        for p in my_sites(state, chat):
+            if p["id"] == data[3:]:
+                if p.get("paused"):
+                    p.pop("paused")
+                else:
+                    p["paused"] = True
+        show("stop")
+    elif data == "stopall":
         unsubscribe(state, chat)
         if not tg.edit(chat, mid, STOPPED, keyboard([btn("🔔 Turn on alerts", "start")])):
             tg.send(chat, STOPPED, keyboard([btn("🔔 Turn on alerts", "start")]))
@@ -840,6 +868,8 @@ def watch_list(state, sites):
         if int(chat) not in state["chats"]:
             continue                      # not subscribed: nothing is checked or sent for them
         for item in items:
+            if item.get("paused"):
+                continue                  # the person stopped alerts for this site
             page = added.setdefault(item["id"], {"id": item["id"], "name": item["name"], "url": item["url"], "user": True, "to": {}})
             page["to"][int(chat)] = item["name"]
     return pages + list(added.values())[:MAX_USER_PAGES]
