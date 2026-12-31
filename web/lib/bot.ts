@@ -1,6 +1,6 @@
 import { countLinks, fetchPage, looksJsPage, normalizeUrl, siteId, type Resolver } from "./net.ts";
 import { MAX_USER_PAGES, MAX_USER_SITES, Store } from "./store.ts";
-import { addScreen, btn, esc, kb, menu, screen, STOPPED, STOPPED_KB, BACK, type View } from "./screens.ts";
+import { addScreen, btn, esc, kb, intro, menu, screen, STOPPED, STOPPED_KB, BACK, type View } from "./screens.ts";
 import type { Tg } from "./telegram.ts";
 
 export type Deps = { store: Store; tg: Tg; fetchImpl?: typeof fetch; resolve?: Resolver };
@@ -93,7 +93,7 @@ async function handleButton(d: Deps, q: any) {
     const s = screen(name, await view(d, chat));
     if (s && !(await d.tg.edit(chat, mid, s[0], s[1]))) await d.tg.send(chat, s[0], s[1]);
   };
-  if (["start", "stop", "stopall", "menu", "mine", "common", "status", "guide", "help", "cancel"].includes(data) || data.startsWith("tg:")) await d.store.setAwaiting(chat, false);
+  if (["start", "stop", "stopall", "menu", "mine", "common", "status", "guide", "help", "cancel", "clean"].includes(data) || data.startsWith("tg:")) await d.store.setAwaiting(chat, false);
   if (data === "start") { await d.store.setOn(chat, true); await d.store.log("joined", "alerts on", chat); await show("menu"); }
   else if (data === "stop") await show("stop");
   else if (data.startsWith("tg:")) { await d.store.setPaused(chat, data.slice(3)); await show("stop"); }
@@ -101,6 +101,10 @@ async function handleButton(d: Deps, q: any) {
     await d.store.setOn(chat, false);
     await d.store.log("stopped", "all alerts off", chat);
     if (!(await d.tg.edit(chat, mid, STOPPED, STOPPED_KB))) await d.tg.send(chat, STOPPED, STOPPED_KB);
+  } else if (data === "clean") {
+    const ids = await d.store.takeMessages(chat, true);
+    await deleteMessages(d, chat, [...ids, mid]);
+    await d.tg.send(chat, "🧹 <b>Chat cleaned.</b> Your notice alerts are kept.", kb([BACK]));
   } else if (data === "cancel") await show("menu");
   else if (data === "add") {
     if (!(await d.store.isOn(chat))) { await d.tg.send(chat, "👉 First turn on alerts, then add your site.", kb([btn("🔔 Turn on alerts", "start")])); return; }
@@ -114,17 +118,43 @@ async function handleButton(d: Deps, q: any) {
   } else await show(data);
 }
 
+// Deletes messages in groups of 100 (Telegram's limit). Messages that are already gone are skipped by Telegram.
+async function deleteMessages(d: Deps, chat: number, ids: number[]) {
+  for (let i = 0; i < ids.length; i += 100) await d.tg.call("deleteMessages", { chat_id: chat, message_ids: ids.slice(i, i + 100) });
+}
+
+// No timer is needed: old messages are removed the next time the person writes or taps, and every message of this
+// visit is remembered so it can be removed later. Alerts are never remembered, so they stay.
 export async function handleUpdate(d: Deps, upd: any) {
-  if (upd.callback_query) return handleButton(d, upd.callback_query);
+  const q = upd.callback_query, m = q ? q.message : upd.message;
+  const chat: number | undefined = m?.chat?.id;
+  if (chat === undefined || (m.chat?.type ?? "private") !== "private") return route(d, upd);
+  const incoming: number | undefined = q ? undefined : m.message_id;
+  let removed = false;
+  try {
+    await deleteMessages(d, chat, await d.store.takeMessages(chat, false, q ? m.message_id : undefined));
+    removed = await route(d, upd, incoming);
+  } finally {
+    const ids = [...(removed || incoming === undefined ? [] : [incoming]), ...(d.tg.sentIds ?? [])];
+    await d.store.trackMessages(chat, ids).catch(() => {});
+  }
+}
+
+const GREETING = /^(hi+|hii+|hello+|helo|hlo|hey+|heyy+|namaste|namaskar|good\s+(morning|afternoon|evening|night)|sup|yo|menu)\W*$/i;
+
+// Returns true when the person's own message was deleted (so it is not remembered).
+async function route(d: Deps, upd: any, incoming?: number): Promise<boolean> {
+  if (upd.callback_query) { await handleButton(d, upd.callback_query); return false; }
   const msg = upd.message ?? {};
   const chat: number | undefined = msg.chat?.id;
   const raw = String(msg.text ?? "").trim();
-  if (chat === undefined || !raw || (msg.chat?.type ?? "private") !== "private") return; // private chats only
+  if (chat === undefined || !raw || (msg.chat?.type ?? "private") !== "private") return false; // private chats only
   await d.store.touch(chat);
   if (!raw.startsWith("/")) {
     if ((await d.store.isAwaiting(chat)) || /^https?:\/\//i.test(raw)) await addAndReply(d, chat, raw);
+    else if (GREETING.test(raw)) await d.tg.send(chat, ...intro(await view(d, chat)));
     else await d.tg.send(chat, ...menu(await view(d, chat)));
-    return;
+    return false;
   }
   const sp = raw.indexOf(" ");
   const head = sp < 0 ? raw : raw.slice(0, sp);
@@ -146,5 +176,11 @@ export async function handleUpdate(d: Deps, upd: any) {
     const reply = await addPage(d, chat, arg);
     await d.tg.send(chat, reply, reply.startsWith("✅") ? kb([btn("📋 My sites", "mine"), BACK]) : kb([btn("➕ Add a site", "add"), BACK]));
   } else if (cmd === "/unwatch") await d.tg.send(chat, await removePages(d, chat, arg), kb([btn("📋 My sites", "mine"), BACK]));
-  else await d.tg.send(chat, ...menu(await view(d, chat)));
+  else if (cmd === "/clean") {
+    const ids = [...(await d.store.takeMessages(chat, true)), ...(incoming !== undefined ? [incoming] : [])];
+    await deleteMessages(d, chat, ids);
+    await d.tg.send(chat, "🧹 <b>Chat cleaned.</b> Your notice alerts are kept. Everything else I said is removed after 10 minutes anyway, the next time you write to me.", kb([BACK]));
+    return true;
+  } else await d.tg.send(chat, ...menu(await view(d, chat)));
+  return false;
 }

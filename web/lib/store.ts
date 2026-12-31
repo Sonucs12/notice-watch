@@ -3,6 +3,7 @@ import { pairs, parse, type Redis } from "./redis.ts";
 export const MAX_USER_SITES = 5;
 export const MAX_USER_PAGES = 40;
 export const AWAIT_SECONDS = 600;
+export const CLEAN_AFTER_MS = 10 * 60 * 1000;   // chat messages older than this are removed the next time the person writes
 
 export type User = { on: boolean; first: number; last: number };
 export type Mine = { name: string; paused?: boolean; added: number };
@@ -87,6 +88,28 @@ export class Store {
   async log(type: string, msg: string, chat?: number) {
     const ev: LogEvent = { t: this.now(), src: "bot", type, msg, ...(chat ? { chat } : {}) };
     await this.r.pipe([["LPUSH", "nw:log", JSON.stringify(ev)], ["LTRIM", "nw:log", 0, 299]]);
+  }
+
+  // Messages in a private chat (the person's and the bot's replies, not the alerts) that can be cleaned later.
+  async trackMessages(chat: number, ids: number[]) {
+    if (!ids.length) return;
+    const t = this.now();
+    await this.r.pipe([["RPUSH", `nw:msgs:${chat}`, ...ids.map((i) => `${t}:${i}`)], ["LTRIM", `nw:msgs:${chat}`, -300, -1], ["EXPIRE", `nw:msgs:${chat}`, 172800]]);
+  }
+  // Takes the tracked messages out of the list: the old ones (or all of them) are returned so the caller can delete them.
+  async takeMessages(chat: number, all: boolean, keep?: number): Promise<number[]> {
+    const rows = ((await this.r.cmd("LRANGE", `nw:msgs:${chat}`, 0, -1)) as string[]) ?? [];
+    const limit = this.now() - CLEAN_AFTER_MS;
+    let n = 0;
+    const ids: number[] = [];
+    for (const row of rows) {
+      const [t, id] = row.split(":").map(Number);
+      if (!all && t > limit) break;
+      n++;
+      if (id !== keep) ids.push(id);
+    }
+    if (n) await this.r.cmd("LTRIM", `nw:msgs:${chat}`, n, -1);
+    return ids;
   }
 
   async worker(): Promise<Record<string, string>> { return pairs(await this.r.cmd("HGETALL", "nw:worker")); }

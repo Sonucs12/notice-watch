@@ -27,8 +27,15 @@ function fakeRedis(): Redis & { data: Map<string, any> } {
       case "SREM": ((data.get(k) ?? new Set()) as Set<string>).delete(r[0]); return 1;
       case "SCARD": return ((data.get(k) ?? new Set()) as Set<string>).size;
       case "LPUSH": { const l = data.get(k) ?? []; l.unshift(r[0]); data.set(k, l); return l.length; }
-      case "LTRIM": data.set(k, (data.get(k) ?? []).slice(0, Number(r[1]) + 1)); return "OK";
-      case "LRANGE": return (data.get(k) ?? []).slice(0, Number(r[1]) + 1);
+      case "RPUSH": { const l = data.get(k) ?? []; l.push(...r); data.set(k, l); return l.length; }
+      case "EXPIRE": return 1;
+      case "LTRIM": case "LRANGE": {
+        const l: string[] = data.get(k) ?? [];
+        const idx = (n: number) => (n < 0 ? l.length + n : n);
+        const part = l.slice(idx(Number(r[0])), idx(Number(r[1])) + 1);
+        if (cmd === "LTRIM") { data.set(k, part); return "OK"; }
+        return part;
+      }
     }
     throw new Error("fake redis: " + cmd);
   };
@@ -38,12 +45,17 @@ function fakeRedis(): Redis & { data: Map<string, any> } {
 function setup(page = `<html><body>${"<a href='/n1'>Notice one</a>".repeat(3)}</body></html>`, status = 200) {
   const redis = fakeRedis();
   const sent: { chat: number; text: string }[] = [];
-  const tg: any = { send: async (chat: number, text: string) => { sent.push({ chat, text }); return true; }, edit: async () => true, answer: async () => {}, call: async () => ({}) };
+  const deleted: number[] = [];
+  let nextId = 1000;
+  const tg: any = { sentIds: [] as number[], send: async (chat: number, text: string) => { sent.push({ chat, text }); tg.sentIds.push(nextId++); return true; }, edit: async () => true, answer: async () => {},
+    call: async (m: string, p: any) => { if (m === "deleteMessages") deleted.push(...p.message_ids); return {}; } };
   const fetchImpl: any = async () => new Response(page, { status });
-  const store = new Store(redis);
+  const clock = { t: 1_000_000 };
+  const store = new Store(redis, () => clock.t);
   const d = { store, tg, fetchImpl, resolve: async () => ["93.184.216.34"] };
-  const say = (chat: number, text: string) => handleUpdate(d, { message: { chat: { id: chat, type: "private" }, text } });
-  return { redis, sent, d, say, store };
+  let msgId = 1;
+  const say2 = (chat: number, text: string) => handleUpdate(d, { message: { chat: { id: chat, type: "private" }, text, message_id: msgId++ } });
+  return { redis, sent, d, say: say2, store, deleted, clock };
 }
 
 test("start turns alerts on and registers the user", async () => {
@@ -114,4 +126,26 @@ test("link and id helpers", async () => {
   assert.equal(isPublicIp("93.184.216.34"), true);
   await assert.rejects(checkPublic("http://localhost/x", async () => ["127.0.0.1"]), /public/);
   await assert.rejects(checkPublic("https://a.example:8080/x", async () => ["93.184.216.34"]), /normal web links/);
+});
+
+test("hello shows the intro with the menu", async () => {
+  const t = setup(); await t.say(1, "Hello!!");
+  assert.match(t.sent.at(-1)!.text, /Hello! I am Notice Watch/);
+  await t.say(1, "hi");
+  assert.match(t.sent.at(-1)!.text, /Hello! I am Notice Watch/);
+});
+
+test("old messages are removed the next time the person writes, not before", async () => {
+  const t = setup(); await t.say(1, "/start");            // message 1 and the bot reply (1000) are remembered
+  t.clock.t += 5 * 60 * 1000; await t.say(1, "/menu");    // 5 minutes: nothing is removed
+  assert.deepEqual(t.deleted, []);
+  t.clock.t += 6 * 60 * 1000; await t.say(1, "/help");    // the first visit is now 11 minutes old
+  assert.deepEqual(t.deleted.sort((a, b) => a - b), [1, 1000]);
+});
+
+test("/clean removes everything remembered, including the command, and keeps alerts out of it", async () => {
+  const t = setup(); await t.say(1, "/start"); await t.say(1, "/menu");
+  await t.say(1, "/clean");
+  assert.ok(t.deleted.includes(1) && t.deleted.includes(2) && t.deleted.includes(3));
+  assert.match(t.sent.at(-1)!.text, /Chat cleaned/);
 });

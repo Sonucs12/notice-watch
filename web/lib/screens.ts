@@ -26,6 +26,7 @@ export const PROFILE = {
     { command: "sites", description: "Your pages and the common pages" },
     { command: "unwatch", description: "Remove one of your pages: /unwatch 1" },
     { command: "status", description: "Is the bot running? Last check time" },
+    { command: "clean", description: "Clean this chat (alerts are kept)" },
     { command: "stop", description: "Stop alerts" },
     { command: "help", description: "How this bot works" },
   ],
@@ -38,7 +39,8 @@ export const HELP =
   "• <b>No messages?</b> That is normal. I only message when something NEW is published. Old notices are not repeated.\n\n" +
   "<b>Commands</b>\n/menu - open the buttons\n/start - subscribe to alerts\n/guide - how to add a page, and which pages to add\n" +
   "/watch &lt;link&gt; - add a page of your own\n/sites - your pages and the common pages\n/unwatch 1 - remove your page number 1\n" +
-  "/status - is the bot running, and when it last checked\n/stop - stop alerts\n/help - show this message\n\n" +
+  "/status - is the bot running, and when it last checked\n/clean - delete the chat messages (your alerts are kept)\n/stop - stop alerts\n/help - show this message\n\n" +
+  "🧹 To keep the chat tidy I remove my replies and your commands after 10 minutes, the next time you write to me. Alerts are never removed.\n\n" +
   "🔒 Pages you add are private. Nobody else can see them or get their alerts.";
 
 export const GUIDE =
@@ -65,12 +67,17 @@ export function menu(v: View): [string, Markup] {
       "👋 <b>Notice Watch</b>\nI watch sports and athletics pages and message you when something <b>new</b> is published.\n\n👉 Tap a button below.\n" +
         "⏱ I reply within seconds. New notices reach you usually 1 to 2 minutes after they appear (I check every minute).",
       kb([btn(`📋 My sites (${v.mine.length})`, "mine"), btn(`🌐 Common sites (${v.common.length})`, "common")],
-        [btn("➕ Add a site", "add"), btn("📊 Status", "status")], [btn("📖 Guide", "guide"), btn("ℹ️ Help", "help")], [btn("🔕 Stop alerts", "stop")]),
+        [btn("➕ Add a site", "add"), btn("📊 Status", "status")], [btn("📖 Guide", "guide"), btn("ℹ️ Help", "help")], [btn("🧹 Clean chat", "clean"), btn("🔕 Stop alerts", "stop")]),
     ];
   return [
     "👋 <b>Notice Watch</b>\nAlerts are <b>off</b>.\n\n👉 Tap <b>Turn on alerts</b> to get a message when a new notice, circular or registration is published.",
     kb([btn("🔔 Turn on alerts", "start")], [btn("🌐 Common sites", "common"), btn("📖 Guide", "guide")]),
   ];
+}
+
+export function intro(v: View): [string, Markup] {
+  const [text, markup] = menu(v);
+  return ["👋 <b>Hello! I am Notice Watch.</b>\nI send you a message the moment a new notice, circular or registration link appears on Bihar sports and Athletics Federation of India websites. You can add your own pages too (up to 5).\n\n" + text.split("\n").slice(1).join("\n"), markup];
 }
 
 export function sitesText(v: View): string {
