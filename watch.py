@@ -86,6 +86,9 @@ def clean_url(base, href):
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, ""))
 
 
+IMAGE_URL = re.compile(r"\.(jpe?g|png|gif|webp|svg|ico|bmp|mp4|mp3)($|\?)", re.I)
+
+
 def extract_links(page, base):
     """Returns {absolute_url: title} for the links on a page, in page order."""
     parser = _Links()
@@ -95,7 +98,7 @@ def extract_links(page, base):
         url = clean_url(base, href)
         if not url or url.rstrip("/") == base.rstrip("/"):
             continue
-        if re.search(r"\.(jpe?g|png|gif|webp|svg|ico|bmp|mp4|mp3)($|\?)", url, re.I):
+        if IMAGE_URL.search(url):
             continue                      # pictures and media are page decoration, not notices
         is_file = bool(re.search(r"\.(pdf|docx?|xlsx?)($|\?)", url, re.I))
         if len(text) < 4 and not is_file:
@@ -171,7 +174,7 @@ def read_site(site):
         items = {}
         for row in json.loads(body):
             title = html.unescape(((row.get("title") or {}).get("rendered") or "")).strip()
-            if row.get("source_url"):
+            if row.get("source_url") and not IMAGE_URL.search(row["source_url"]):   # pictures are not notices
                 items[row["source_url"]] = title or row["source_url"].rsplit("/", 1)[-1]
         return items
     found = extract_links(body, site["url"])
@@ -467,12 +470,12 @@ def watch_list(config, sites):
     """Every page to check, with who gets its alerts: {"id", "name", "url", "to": {chat: name shown to that chat}}.
     Common pages go to every person with alerts on. A page somebody added goes only to its owners (under their own name for it)."""
     on = config.on()
-    pages = [dict(s, kind="common", to={c: s["name"] for c in on}) for s in sites]
+    pages = [dict(s, scope="common", to={c: s["name"] for c in on}) for s in sites]
     added = []
     for sid, rec in config.pages.items():
         to = {c: e.get("name") or rec.get("name", sid) for c, e in config.owners.get(sid, {}).items() if c in on and not e.get("paused")}
         if to:
-            added.append({"id": sid, "name": rec.get("name", sid), "url": rec["url"], "user": True, "kind": "user", "pending": rec.get("pending", False), "told": rec.get("told", False), "to": to})
+            added.append({"id": sid, "name": rec.get("name", sid), "url": rec["url"], "user": True, "scope": "user", "pending": rec.get("pending", False), "told": rec.get("told", False), "to": to})
     return pages + added[:MAX_USER_PAGES]
 
 
@@ -488,7 +491,7 @@ def classify(err):
 
 def check_site(site, seen, current):
     """Returns (new, merged): new is a list of (url, title) that are new, or None on the first look (baseline)."""
-    if not current:
+    if not current and site.get("kind") != "wp-media":      # an upload feed can be empty; a normal page with no links is a problem
         raise ValueError("no links found on the page (see the log line above for why)")
     known = seen.get(site["id"])
     known_set = set(known or [])
@@ -575,7 +578,7 @@ class Worker:
             sid = page["id"]
             current, err, took = results[sid]
             health = self.health.setdefault(sid, {"fails": 0, "last_ok": None})
-            health.update(id=sid, name=page["name"], url=page["url"], kind=page.get("kind", "common"), watchers=len(page["to"]), last_try=stamp,
+            health.update(id=sid, name=page["name"], url=page["url"], kind=page.get("scope", "common"), watchers=len(page["to"]), last_try=stamp,
                           rendered=bool(page.get("js") or sid in _render_ids), ms=int(took * 1000))
             before = health.get("status")
             try:

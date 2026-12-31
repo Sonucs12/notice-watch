@@ -24,7 +24,7 @@
     "id": "afi-files",
     "name": "AFI new circulars (PDF)",
     "kind": "wp-media",
-    "url": "https://indianathletics.in/wp-json/wp/v2/media?per_page=30&orderby=date&order=desc&_fields=source_url,title",
+    "url": "https://indianathletics.in/wp-json/wp/v2/media?per_page=30&orderby=date&order=desc&mime_type=application/pdf&_fields=source_url,title",
     "view": "https://indianathletics.in/"
   }
 ]

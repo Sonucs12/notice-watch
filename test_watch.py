@@ -183,6 +183,28 @@ class Flow(unittest.TestCase):
         self.assertIn("recovered", events(self.r))
         self.assertIn("down", events(self.r))
 
+    def test_an_empty_upload_feed_is_not_an_error(self):
+        sites = [{"id": "m", "name": "Media", "url": "https://s/feed", "kind": "wp-media"}]
+        watch.read_site = lambda site: {}
+        w = watch.Worker(self.r, self.tg, sites, "r")
+        w.cycle()
+        self.assertEqual(health(self.r, "m")["status"], "ok")
+        watch.read_site = lambda site: {"https://s/a.pdf": "New circular"}
+        w.cycle()
+        self.assertIn("New circular", self.tg.sent[-1][1])
+
+    def test_watch_list_keeps_the_page_kind(self):
+        sites = [{"id": "m", "name": "Media", "url": "https://s/feed", "kind": "wp-media"}]
+        config = watch.Config(self.r)
+        config.refresh()
+        self.assertEqual(watch.watch_list(config, sites)[0]["kind"], "wp-media")
+
+    def test_media_feed_skips_pictures(self):
+        watch.read_site = REAL_READ_SITE
+        watch.fetch = lambda url, **kw: json.dumps([{"source_url": "https://s/c.jpg", "title": {"rendered": "Cover"}}, {"source_url": "https://s/n.pdf", "title": {"rendered": "Notice"}}])
+        found = watch.read_site({"id": "m", "name": "M", "url": "https://s/feed", "kind": "wp-media"})
+        self.assertEqual(list(found), ["https://s/n.pdf"])
+
     def test_other_errors_are_errors_not_blocks(self):
         def boom(site):
             raise OSError("timed out")
