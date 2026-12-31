@@ -32,7 +32,8 @@ SITES_FILE = ROOT / "sites.json"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 NoticeWatch/1.0"
 MAX_PAGE = 3 * 1024 * 1024
 MAX_SEEN = 1500          # links remembered per page
-MAX_PER_MESSAGE = 10     # notices listed per page per run
+MAX_PER_MESSAGE = 5      # new notices listed per page per run
+MAX_OLD = 6              # earlier notices shown under the new ones
 SUSPICIOUS = 25          # more new links than this in one run means the page layout changed
 FAIL_ALERT = 360         # failed checks in a row before telling people (checks run every minute: about 6 hours), told once per streak
 MAX_USER_SITES = 5       # pages one person can add
@@ -507,19 +508,23 @@ def page_label(url):
     return label if len(label) <= 55 else label[:52] + "..."
 
 
-def notice_text(site, new):
-    """Site name, a gap, what was published (each notice after a pointing hand), then the page it was found on."""
+def notice_text(site, new, old=()):
+    """Site name, how many notices are new, the new ones (each after a pointing hand), the earlier ones, then the page they were found on."""
     page = site.get("view") or site["url"]
-    count = min(len(new), MAX_PER_MESSAGE)
-    lines = [f"🆕 <b>{html.escape(site['name'])}</b>", "",
-             "📢 <b>New notice published</b>" if len(new) == 1 else "📢 <b>New notices published</b>", ""]
-    for url, title in new[:MAX_PER_MESSAGE]:
-        lines.append(f"👉 <a href=\"{html.escape(url, quote=True)}\">{html.escape(title[:200])}</a>")
-    if len(new) > count:
-        lines.append(f"…and {len(new) - count} more on the page")
-    lines += ["", f"📍 Found on page: <a href=\"{html.escape(page, quote=True)}\">{html.escape(page_label(page))}</a>"]
+    n = len(new)
+    title = "1 new notice published" if n == 1 else f"{n} new notices published"
+    lines = [f"🆕 <b>{html.escape(site['name'])}</b>", "", f"📢 <b>{title}</b>", ""]
+    for url, text in new[:MAX_PER_MESSAGE]:
+        lines += [f"👉 <a href=\"{html.escape(url, quote=True)}\">{html.escape(text[:200])}</a>", ""]
+    if n > MAX_PER_MESSAGE:
+        lines += [f"➕ {n - MAX_PER_MESSAGE} more new on the page", ""]
+    old = list(old)[:MAX_OLD]
+    if old:
+        lines += ["🗂 <b>Earlier notices</b>"]
+        lines += [f"▫️ <a href=\"{html.escape(url, quote=True)}\">{html.escape(text[:120])}</a>" for url, text in old]
+        lines.append("")
+    lines.append(f"📍 Found on page: <a href=\"{html.escape(page, quote=True)}\">{html.escape(page_label(page))}</a>")
     return "\n".join(lines)
-
 
 
 def read_all(pages):
@@ -629,8 +634,10 @@ class Worker:
             elif new:
                 print(f"[{sid}] {len(new)} new")
                 events.append(("alert", f"{page['name']}: {len(new)} new, sent to {len(page['to'])}", None))
+                fresh = {u for u, _ in new}
+                earlier = [(u, t) for u, t in current.items() if u not in fresh][:MAX_OLD]
                 for chat, name in page["to"].items():
-                    outbox.append((chat, notice_text(dict(page, name=name), new)))
+                    outbox.append((chat, notice_text(dict(page, name=name), new, earlier)))
         sent = 0
         for chat, text in outbox:
             if self.tg.send(chat, text):

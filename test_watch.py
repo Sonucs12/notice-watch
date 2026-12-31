@@ -158,6 +158,31 @@ class Flow(unittest.TestCase):
         again = watch.Worker(self.r, self.tg, self.sites, "run2")
         self.assertEqual(again.cycle(), 1)
 
+    def test_alert_shows_new_then_six_earlier_then_the_page(self):
+        self.w.cycle()
+        for i in range(8):
+            self.pages["a"][f"https://s/old{i}"] = f"Old {i}"
+        self.w.cycle()                                  # these 8 were new at that time
+        self.tg.sent.clear()
+        fresh = {"https://s/n1": "Fresh one", "https://s/n2": "Fresh two"}
+        self.pages["a"] = {**fresh, **self.pages["a"]}  # newest first, like a real notice page
+        self.w.cycle()
+        text = self.tg.sent[0][1]
+        self.assertIn("2 new notices published", text)
+        self.assertLess(text.index("Fresh one"), text.index("Fresh two"))
+        self.assertLess(text.index("Fresh two"), text.index("Earlier notices"))
+        self.assertLess(text.index("Earlier notices"), text.index("Found on page"))
+        earlier = text[text.index("Earlier notices"):]
+        self.assertEqual(earlier.count("▫️"), 6)
+        self.assertNotIn("Fresh", earlier)
+        self.assertIn("</a>\n\n👉", text)               # a gap between notices
+
+    def test_only_five_new_are_listed(self):
+        text = watch.notice_text({"name": "S", "url": "https://s/"}, [(f"https://s/{i}", f"N{i}") for i in range(8)], [])
+        self.assertEqual(text.count("👉"), 5)
+        self.assertIn("3 more new on the page", text)
+        self.assertNotIn("Earlier notices", text)
+
     def test_layout_change_is_one_message(self):
         self.w.cycle()
         for i in range(watch.SUSPICIOUS + 1):
@@ -406,7 +431,7 @@ class NoticeText(unittest.TestCase):
         self.assertIn("Entry &lt;1&gt;", text)
         self.assertLess(text.index("a.pdf"), text.index("Found on page"))
         self.assertIn("👉", text)
-        self.assertIn("New notice published", text)
+        self.assertIn("1 new notice published", text)
         self.assertIn("</b>\n\n", text)           # a gap after the heading
 
     def test_feed_pages_show_their_readable_page(self):
