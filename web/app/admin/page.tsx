@@ -104,8 +104,8 @@ export default function Admin() {
       <div className={`status ${level}`}>
         <span className="ic">{level === "ok" ? "✓" : "!"}</span>
         <div><b>{level === "ok" ? "All checks passed" : level === "bad" ? (bads.length === 1 ? "1 check needs attention" : `${bads.length} checks need attention`) : "Running with warnings"}</b>
-          <span>{level === "ok" ? "Telegram, Redis and the page checker are healthy." : [...bads, ...warns].map((k) => `${k.title}: ${k.value}`).join(" · ")}</span>
-          <span style={{ display: "block", marginTop: 2 }}>Updated {clock(now)} IST · refreshes every 5 s</span></div>
+          <span>{level === "ok" ? "Everything is running." : [...bads, ...warns].map((k) => `${k.title}: ${k.value}`).join(" · ")}</span>
+          <span style={{ display: "block", marginTop: 2 }}>Updated {clock(now)}</span></div>
       </div>
 
       <div className="h">Health checks</div>
@@ -152,12 +152,12 @@ export default function Admin() {
             {!shown.length && <tr><td colSpan={10} className="mute">Nothing here yet.</td></tr>}</tbody></table></div>
       </div>
 
-      <div className="h">Activity and users</div>
+      <div className="h">Activity</div>
       <div className="cols">
-        <div className="panel"><div className="mute" style={{ fontSize: 12, marginBottom: 6 }}>Latest 50 events</div><div className="log noscroll">
+        <div className="panel"><div className="log noscroll">
           {data.log.map((e: any, i: number) => (<div key={i}><span className="mute mono">{clock(e.t)}</span> <span className={`pill ${/down|error|blocked/.test(e.type) ? "p-bad" : /alert|joined|watching|recovered/.test(e.type) ? "p-ok" : "p-js"}`}>{e.type}</span> {e.msg}{e.chat ? <span className="mute mono"> …{String(e.chat).slice(-4)}</span> : null}</div>))}
           {!data.log.length && <span className="mute">No events yet.</span>}</div></div>
-        <div className="panel"><div className="mute" style={{ fontSize: 12, marginBottom: 6 }}>{c.users} users, newest activity first</div><div className="log noscroll xscroll"><table style={{ minWidth: 0 }}><thead><tr><th>User</th><th>Alerts</th><th>Active</th><th>Own sites</th></tr></thead><tbody>
+        <div className="panel"><div className="log noscroll xscroll"><table style={{ minWidth: 0 }}><thead><tr><th>User</th><th>Alerts</th><th>Active</th><th>Own sites</th></tr></thead><tbody>
           {data.users.map((u: any) => (<tr key={u.id + u.first}><td className="mono">{u.id}</td><td>{u.on ? <span className="pill p-ok">on</span> : <span className="pill p-js">off</span>}</td><td title={stamp(u.last)}>{ago(u.last, now)}</td>
             <td>{u.sites.map((s: any, i: number) => <div key={i}>{s.paused ? "(paused) " : ""}<a href={s.url} target="_blank" rel="noreferrer">{s.name}</a></div>)}{!u.sites.length && <span className="mute">-</span>}</td></tr>))}</tbody></table></div></div>
       </div>

@@ -14,10 +14,10 @@ export type View = { on: boolean; mine: MineSite[]; common: CommonSite[]; lastCh
 
 export const PROFILE = {
   description:
-    "Get an alert here when a new notice, circular or registration appears on the Bihar sports and Athletics Federation of India websites. You can also add your own pages.\n\n" +
+    "Add any website page and get a message here the moment something new is posted there. Ready-made pages for Bihar sports and AFI are included.\n\n" +
     "1. Press START. I reply within seconds.\n2. Use the buttons to see the sites or add your own.\n" +
     "3. Then wait. You get a message only when something NEW is published, usually 1 to 2 minutes after it appears.",
-  short_description: "Alerts for new Bihar sports and athletics notices. Press Start, then wait.",
+  short_description: "Add a site, get notified when it posts something new. Press Start.",
   commands: [
     { command: "start", description: "Subscribe and open the menu" },
     { command: "menu", description: "Open the menu with buttons" },
@@ -33,7 +33,7 @@ export const PROFILE = {
 };
 
 export const HELP =
-  "<b>What I do</b>\nI watch official sports pages and message you here when a new notice, circular or registration link appears.\n\n" +
+  "<b>What I do</b>\nI watch web pages and message you here when something new is posted.\n\n" +
   "<b>What to expect (timing)</b>\n• <b>Replies:</b> I answer your commands within seconds.\n• <b>Pages:</b> I check them every minute.\n" +
   "• <b>New notice:</b> you get it usually 1 to 2 minutes after it appears on the website, sometimes up to 10 minutes.\n" +
   "• <b>No messages?</b> That is normal. I only message when something NEW is published. Old notices are not repeated.\n\n" +
@@ -50,9 +50,9 @@ export const GUIDE =
   "You can add your own name at the end: <code>/watch https://example.gov.in/notices My district</code>\n" +
   "4. I open the page at once and tell you if it works. After that I message you only when a <b>NEW</b> link appears there (checked every minute).\n\n" +
   `<b>Remove or see your pages</b>\n/sites - your list\n/unwatch 1 - remove number 1\nYou can add up to ${MAX_USER_SITES} pages.\n\n` +
-  "<b>Which pages to add</b>\n• The Notice or Circular page of the association that runs your event (state or district athletics association, school sports board).\n" +
-  "• Sports Authority of India: sportsauthorityofindia.nic.in\n• Khelo India: kheloindia.gov.in\n• Your college, university or exam board notice page.\n" +
-  "• Do not add the Bihar and Athletics Federation pages: I already watch them for everyone (see /sites).\n\n" +
+  "<b>Which pages to add</b>\n• The notice, news or results page of your college, university, exam board or office.\n" +
+  "• A sports body that runs your event (state or district association, Sports Authority of India, Khelo India).\n• Any public page that shows a list of links.\n" +
+  "• Do not add the Bihar sports and AFI pages: I already watch them for everyone (see /sites).\n\n" +
   "<b>If I say it does not work</b>\n• The page must show links in plain view. A login page or a page that only shows pictures cannot be watched.\n" +
   "• Try the notice list page instead of the home page.\n• Only public websites work.\n\n🔒 Your pages are private. Nobody else can see them or get their alerts.";
 
@@ -64,7 +64,7 @@ const mineLine = (p: MineSite, i: number) => `${i}. <a href="${esc(p.url)}">${es
 export function menu(v: View): [string, Markup] {
   if (v.on)
     return [
-      "👋 <b>Notice Watch</b>\nI watch sports and athletics pages and message you when something <b>new</b> is published.\n\n👉 Tap a button below.\n" +
+      "👋 <b>Notice Watch</b>\nI watch web pages for you and message you when something <b>new</b> is posted.\n\n👉 Tap a button below.\n" +
         "⏱ I reply within seconds. New notices reach you usually 1 to 2 minutes after they appear (I check every minute).",
       kb([btn(`📋 My sites (${v.mine.length})`, "mine"), btn(`🌐 Common sites (${v.common.length})`, "common")],
         [btn("➕ Add a site", "add"), btn("📊 Status", "status")], [btn("📖 Guide", "guide"), btn("ℹ️ Help", "help")], [btn("🧹 Clean chat", "clean"), btn("🔕 Stop alerts", "stop")]),
@@ -77,7 +77,7 @@ export function menu(v: View): [string, Markup] {
 
 export function intro(v: View): [string, Markup] {
   const [text, markup] = menu(v);
-  return ["👋 <b>Hello! I am Notice Watch.</b>\nI send you a message the moment a new notice, circular or registration link appears on Bihar sports and Athletics Federation of India websites. You can add your own pages too (up to 5).\n\n" + text.split("\n").slice(1).join("\n"), markup];
+  return ["👋 <b>Hello! I am Notice Watch.</b>\nAdd any website page and I message you the moment something new is posted there. You can add up to 5 pages, and the Bihar sports and AFI pages are already included.\n\n" + text.split("\n").slice(1).join("\n"), markup];
 }
 
 export function sitesText(v: View): string {

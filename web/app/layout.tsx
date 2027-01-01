@@ -4,15 +4,15 @@ import { BOT_URL, GOOGLE_VERIFICATION, SITE_DESCRIPTION, SITE_NAME, SITE_URL } f
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  title: { default: "Notice Watch: Telegram alerts for new sports notices", template: "%s | Notice Watch" },
+  title: { default: "Notice Watch: add a site, get notified on Telegram", template: "%s | Notice Watch" },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
-  keywords: ["sports notice alerts", "Bihar sports notice", "Athletics Federation of India circular", "AFI circular", "Telegram bot", "athletics registration alert", "BSSA notice", "Khelo India notice"],
+  keywords: ["website change alert", "new notice alert", "notice notification bot", "website monitor Telegram", "track website updates", "circular alert", "Telegram bot", "Bihar sports notice", "AFI circular"],
   alternates: { canonical: "/" },
   verification: { google: GOOGLE_VERIFICATION },
   robots: { index: true, follow: true },
-  openGraph: { type: "website", url: SITE_URL, siteName: SITE_NAME, title: "Notice Watch: Telegram alerts for new sports notices", description: SITE_DESCRIPTION, locale: "en_IN" },
-  twitter: { card: "summary", title: "Notice Watch: Telegram alerts for new sports notices", description: SITE_DESCRIPTION },
+  openGraph: { type: "website", url: SITE_URL, siteName: SITE_NAME, title: "Notice Watch: add a site, get notified on Telegram", description: SITE_DESCRIPTION, locale: "en_IN" },
+  twitter: { card: "summary", title: "Notice Watch: add a site, get notified on Telegram", description: SITE_DESCRIPTION },
   other: { "telegram:bot": BOT_URL },
 };
 export const viewport: Viewport = { themeColor: "#0b0d11", width: "device-width", initialScale: 1 };
