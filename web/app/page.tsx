@@ -42,7 +42,7 @@ export default function Home() {
         <div>
           <span className="eyebrow">Telegram bot · Free</span>
           <h1>Add a site. Get notified.</h1>
-          <p className="lead">Send Notice Watch the link of any page that lists notices, news or updates. It checks the page every minute and messages you on Telegram the moment something new appears.</p>
+          <p className="lead">Stop visiting websites again and again to check for new notices, forms or updates. Add the page once. Notice Watch checks it every minute and messages you on Telegram the moment something new appears, so you never miss one.</p>
           <div className="cta">
             <a className="btn primary" href={BOT_URL} target="_blank" rel="noopener noreferrer">Open @{BOT_USERNAME} in Telegram</a>
             <a className="btn" href="#how">How it works</a>
