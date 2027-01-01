@@ -107,7 +107,7 @@ def events(r):
 class Links(unittest.TestCase):
     def test_extract(self):
         links = watch.extract_links(PAGE, "https://site.example/")
-            "https://site.example/about",
+        self.assertEqual(list(links), [
             "https://site.example/notice/1.pdf",
             "https://other.example/n2",
             "https://site.example/doc.pdf",
