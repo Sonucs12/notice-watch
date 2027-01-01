@@ -217,6 +217,27 @@ class Flow(unittest.TestCase):
         w.cycle()
         self.assertIn("New circular", self.tg.sent[-1][1])
 
+    def test_year_in_the_address_is_filled_in_and_published(self):
+        sites = [{"id": "c", "name": "Circulars", "url": "https://s/circular-{year}/", "optional": True}]
+        watch.read_site = lambda site: {"https://s/x": "Old"}
+        w = watch.Worker(self.r, self.tg, sites, "r")
+        w.cycle()
+        year = watch.india_day()[:4]
+        self.assertEqual(health(self.r, "c")["url"], f"https://s/circular-{year}/")
+        self.assertEqual(json.loads(self.r.d["nw:common"])[0]["url"], f"https://s/circular-{year}/")
+
+    def test_optional_page_that_does_not_exist_yet_is_not_a_failure(self):
+        sites = [{"id": "c", "name": "Circulars", "url": "https://s/circular-{year}/", "optional": True}]
+        def missing(site):
+            raise urllib.error.HTTPError(site["url"], 404, "Not Found", {}, None)
+        watch.read_site = missing
+        w = watch.Worker(self.r, self.tg, sites, "r")
+        for _ in range(watch.FAIL_ALERT + 2):
+            w.cycle()
+        self.assertEqual(health(self.r, "c")["status"], "pending")
+        self.assertEqual(health(self.r, "c")["fails"], 0)
+        self.assertEqual([t for c, t in self.tg.sent if "cannot read" in t], [])
+
     def test_watch_list_keeps_the_page_kind(self):
         sites = [{"id": "m", "name": "Media", "url": "https://s/feed", "kind": "wp-media"}]
         config = watch.Config(self.r)

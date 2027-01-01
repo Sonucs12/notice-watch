@@ -482,11 +482,16 @@ def esc(text):
 
 
 # ---------- checking ----------
+def fill_year(url):
+    """A page address may contain {year}: AFI keeps one circulars list per year."""
+    return url.replace("{year}", india_day()[:4])
+
+
 def watch_list(config, sites):
     """Every page to check, with who gets its alerts: {"id", "name", "url", "to": {chat: name shown to that chat}}.
     Common pages go to every person with alerts on. A page somebody added goes only to its owners (under their own name for it)."""
     on = config.on()
-    pages = [dict(s, scope="common", to={c: s["name"] for c in on}) for s in sites]
+    pages = [dict(s, url=fill_year(s["url"]), scope="common", to={c: s["name"] for c in on}) for s in sites]
     added = []
     for sid, rec in config.pages.items():
         to = {c: e.get("name") or rec.get("name", sid) for c, e in config.owners.get(sid, {}).items() if c in on and not e.get("paused")}
@@ -582,7 +587,7 @@ class Worker:
             self.load()
         started = time.time()
         self.config.refresh()
-        common = [{k: s[k] for k in ("id", "name", "url", "view") if k in s} for s in self.sites]
+        common = [{k: (fill_year(s[k]) if k == "url" else s[k]) for k in ("id", "name", "url", "view") if k in s} for s in self.sites]
         writes = []
         if common != self.published:
             writes.append(["SET", "nw:common", json.dumps(common, ensure_ascii=False)])
@@ -610,6 +615,10 @@ class Worker:
                 print(f"[{sid}] waiting: {e}")
                 continue
             except Exception as e:        # one broken page must not stop the others
+                if page.get("optional") and isinstance(e, urllib.error.HTTPError) and e.code == 404:
+                    health.update(status="pending", http=404, error="not published yet", fails=0)   # e.g. next year's list before it exists
+                    print(f"[{sid}] not published yet")
+                    continue
                 status, code, reason = classify(e)
                 health.update(status=status, http=code, error=reason, fails=health.get("fails", 0) + 1)
                 print(f"[{sid}] failed: {e}", file=sys.stderr)

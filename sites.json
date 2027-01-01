@@ -16,9 +16,10 @@
     "url": "https://www.biharolympicsassociation.org/"
   },
   {
-    "id": "afi",
-    "name": "Athletics Federation of India",
-    "url": "https://indianathletics.in/"
+    "id": "afi-circulars",
+    "name": "AFI Circulars",
+    "url": "https://indianathletics.in/circular_category/circular-{year}/",
+    "optional": true
   },
   {
     "id": "afi-files",
