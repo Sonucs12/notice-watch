@@ -90,6 +90,19 @@ def clean_url(base, href):
 IMAGE_URL = re.compile(r"\.(jpe?g|png|gif|webp|svg|ico|bmp|mp4|mp3)($|\?)", re.I)
 
 
+# Links that are never notices: social networks, share buttons and menu items.
+SOCIAL_HOST = re.compile(r"(^|\.)(facebook|fb|instagram|twitter|x|youtube|youtu|linkedin|whatsapp|wa|t|telegram|pinterest|threads|tiktok|snapchat|koo)\.(com|be|me|co|app)$", re.I)
+NOISE_TITLE = re.compile(r"^(share|share on .*|photo|photos|video|videos|instagram|youtube|twitter|x|facebook|linkedin|whatsapp|telegram|follow us.*|like us.*|subscribe|"
+                         r"home|about( us| afi)?|contact( us)?|login|log in|sign in|register now|menu|search|skip to (main )?content|read more|more|view all|click here|"
+                         r"view on (facebook|twitter|instagram|youtube).*|.*\(opens in a new (tab|window)\).*|privacy policy|terms.*|sitemap|welcome address)$", re.I)
+
+
+def is_noise(url, text):
+    host = urllib.parse.urlsplit(url).hostname or ""
+    t = " ".join(text.split())
+    return bool(SOCIAL_HOST.search(host) or NOISE_TITLE.match(t) or t.startswith("#"))
+
+
 def extract_links(page, base):
     """Returns {absolute_url: title} for the links on a page, in page order."""
     parser = _Links()
@@ -104,6 +117,8 @@ def extract_links(page, base):
         is_file = bool(re.search(r"\.(pdf|docx?|xlsx?)($|\?)", url, re.I))
         if len(text) < 4 and not is_file:
             continue
+        if is_noise(url, text) and not is_file:
+            continue                      # social buttons, share links and menu items are not notices
         found.setdefault(url, text or url.rsplit("/", 1)[-1])
     return found
 

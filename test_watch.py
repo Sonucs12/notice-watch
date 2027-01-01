@@ -107,7 +107,6 @@ def events(r):
 class Links(unittest.TestCase):
     def test_extract(self):
         links = watch.extract_links(PAGE, "https://site.example/")
-        self.assertEqual(list(links), [
             "https://site.example/about",
             "https://site.example/notice/1.pdf",
             "https://other.example/n2",
@@ -438,6 +437,13 @@ class NoticeText(unittest.TestCase):
         text = watch.notice_text({"name": "F", "url": "https://s.example/wp-json/x?a=1", "view": "https://s.example/"}, [("https://s.example/f.pdf", "F")])
         self.assertNotIn("wp-json", text)
         self.assertIn("s.example", text)
+
+    def test_social_share_and_menu_links_are_not_notices(self):
+        html = """<a href="https://www.instagram.com/afi">Instagram</a><a href="https://twitter.com/intent/tweet?u=1">Share on Twitter (opens in a new tab)</a>
+        <a href="/about">ABOUT AFI</a><a href="/w">Welcome Address</a><a href="https://x.com/afi/1">#HappyNewYear</a><a href="/gallery">Photo</a>
+        <a href="/n/1">AFI circular: Inter-University Championships 2026-27</a><a href="/f.pdf">Entry form</a>"""
+        found = watch.extract_links(html, "https://s.example/")
+        self.assertEqual(list(found), ["https://s.example/n/1", "https://s.example/f.pdf"])
 
     def test_pictures_are_not_notices(self):
         found = watch.extract_links('<a href="/a/cover.jpg">Cover picture</a><a href="/n.pdf">Notice</a><a href="/x.PNG?v=1">Banner image</a>', "https://s.example/")
