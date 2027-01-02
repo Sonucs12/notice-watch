@@ -62,6 +62,23 @@ class _Links(HTMLParser):
             self._href = d.get("href")
             self._title = d.get("title") or ""
             self._text = []
+        elif tag == "iframe" and not self._skip:
+            d = dict(attrs)
+            if (d.get("data-embed-type") or "").lower() == "pdf":
+                self.add_embedded_pdf(d.get("src") or "")
+
+    def add_embedded_pdf(self, src):
+        try:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(src).query)
+            if query.get("action") != ["get_viewer"]:
+                return
+            pdf = query.get("file", [""])[0]
+            path = urllib.parse.urlsplit(pdf).path
+        except ValueError:
+            return
+        if path.lower().endswith(".pdf"):
+            title = urllib.parse.unquote(path.rsplit("/", 1)[-1][:-4]).replace("-", " ")
+            self.links.append((pdf, title))
 
     def handle_endtag(self, tag):
         if tag in ("script", "style", "noscript"):
@@ -487,15 +504,21 @@ def fill_year(url):
     return url.replace("{year}", india_day()[:4])
 
 
+def watch_url_key(url):
+    parts = urllib.parse.urlsplit(url)
+    return parts.netloc.lower().removeprefix("www."), parts.path.rstrip("/"), parts.query
+
+
 def watch_list(config, sites):
     """Every page to check, with who gets its alerts: {"id", "name", "url", "to": {chat: name shown to that chat}}.
     Common pages go to every person with alerts on. A page somebody added goes only to its owners (under their own name for it)."""
     on = config.on()
     pages = [dict(s, url=fill_year(s["url"]), scope="common", to={c: s["name"] for c in on}) for s in sites]
+    common_urls = {watch_url_key(page["url"]) for page in pages}
     added = []
     for sid, rec in config.pages.items():
         to = {c: e.get("name") or rec.get("name", sid) for c, e in config.owners.get(sid, {}).items() if c in on and not e.get("paused")}
-        if to:
+        if to and watch_url_key(rec["url"]) not in common_urls:
             added.append({"id": sid, "name": rec.get("name", sid), "url": rec["url"], "user": True, "scope": "user", "pending": rec.get("pending", False), "told": rec.get("told", False), "to": to})
     return pages + added[:MAX_USER_PAGES]
 

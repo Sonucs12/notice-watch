@@ -117,6 +117,14 @@ class Links(unittest.TestCase):
     def test_skips_script_text(self):
         self.assertNotIn("https://site.example/no", watch.extract_links(PAGE, "https://site.example/"))
 
+    def test_reads_the_pdf_inside_an_embedpress_viewer(self):
+        page = """
+        <iframe src="/wp-admin/admin-ajax.php?action=get_viewer&amp;file=https%3A%2F%2Fsite.example%2Fuploads%2FCalendar-2027.pdf&amp;scrolling=0" data-embed-type="PDF"></iframe>
+        <iframe src="/image.png"></iframe>
+        """
+        self.assertEqual(watch.extract_links(page, "https://site.example/events/"), {
+            "https://site.example/uploads/Calendar-2027.pdf": "Calendar 2027",
+        })
 
 
 
@@ -243,6 +251,15 @@ class Flow(unittest.TestCase):
         config = watch.Config(self.r)
         config.refresh()
         self.assertEqual(watch.watch_list(config, sites)[0]["kind"], "wp-media")
+
+    def test_existing_private_copy_receives_only_the_common_alert(self):
+        self.sites[0]["url"] = "https://s.example/news/"
+        add_page(self.r, 1, "private-news", "https://www.s.example/news", "My news")
+        self.assertEqual(self.w.cycle(), 0)
+        self.pages["a"]["https://s.example/calendar.pdf"] = "Calendar"
+        self.assertEqual(self.w.cycle(), 1)
+        self.assertIn("Calendar", self.tg.sent[0][1])
+        self.assertIn("private-news", self.r.d["nw:pages"])
 
     def test_media_feed_skips_pictures(self):
         watch.read_site = REAL_READ_SITE

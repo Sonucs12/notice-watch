@@ -16,6 +16,16 @@
     "url": "https://www.biharolympicsassociation.org/"
   },
   {
+    "id": "baa-news",
+    "name": "Bihar Athletics News",
+    "url": "https://biharathletics.com/news/"
+  },
+  {
+    "id": "baa-events",
+    "name": "Bihar Athletics Events",
+    "url": "https://biharathletics.com/events/"
+  },
+  {
     "id": "afi-circulars",
     "name": "AFI Circulars",
     "url": "https://indianathletics.in/circular_category/circular-{year}/",
