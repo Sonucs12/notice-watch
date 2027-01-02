@@ -95,7 +95,8 @@ test("removing the last owner forgets the page", async () => {
 });
 
 test("a blocked site (403) is added as pending, a 404 is refused", async () => {
-  const blocked = setup("Forbidden", 403); await blocked.say(1, "/start"); await blocked.say(1, "/watch https://b.example/n");
+  const blocked = setup("Forbidden", 403); await blocked.say(1, "/start"); await blocked.say(1, "/watch https://b.example/n?type=track&page=2 Track & Field");
+  assert.ok(blocked.sent.at(-1)!.text.includes('Track &amp; Field · <a href="https://b.example/n?type=track&amp;page=2">https://b.example/n?type=track&amp;page=2</a>'));
   assert.match(blocked.sent.at(-1)!.text, /Added/); assert.match(blocked.sent.at(-1)!.text, /checker will try/);
   const gone = setup("nope", 404); await gone.say(1, "/start"); await gone.say(1, "/watch https://c.example/n");
   assert.match(gone.sent.at(-1)!.text, /could not open/); assert.equal(await gone.store.totalPages(), 0);
@@ -109,11 +110,23 @@ test("stop toggle and stop all", async () => {
   await t.say(1, "/stop"); assert.equal((await t.store.getUser(1))?.on, false);
 });
 
-test("the add-a-site button waits for the next message", async () => {
+test("adding from the button fetches, saves and displays the exact news page", async () => {
   const t = setup(); await t.say(1, "/start");
+  const url = "https://biharathletics.com/news/";
+  const link = `<a href="${url}">${url}</a>`;
+  const requested: string[] = [];
+  t.d.fetchImpl = async (input: string) => {
+    requested.push(input);
+    return new Response('<a href="/circular.pdf">Circular</a>');
+  };
   await handleUpdate(t.d, { callback_query: { id: "1", data: "add", message: { chat: { id: 1, type: "private" }, message_id: 5 } } });
-  await t.say(1, "d.example/notices");
-  assert.match(t.sent.at(-1)!.text, /Added/);
+  await t.say(1, url);
+  assert.deepEqual(requested, [url]);
+  assert.ok(t.sent.at(-1)!.text.includes(`Added:</b> ${link}`));
+  assert.equal((await t.store.mine(1))[0].url, url);
+
+  await t.say(1, "/sites");
+  assert.ok(t.sent.at(-1)!.text.includes(`1. ${link}`));
 });
 
 test("link and id helpers", async () => {

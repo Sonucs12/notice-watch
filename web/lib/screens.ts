@@ -59,7 +59,14 @@ export const GUIDE =
 export const STOPPED = "🔕 <b>Stopped.</b> You will get no more messages. Your own sites are kept, but not checked.\n👉 Tap <b>Turn on alerts</b> any time (I reply within seconds).";
 export const STOPPED_KB = kb([btn("🔔 Turn on alerts", "start")]);
 
-const mineLine = (p: MineSite, i: number) => `${i}. <a href="${esc(p.url)}">${esc(p.name)}</a>${p.paused ? " 🔕 stopped" : ""}`;
+export function watchedPageLink(name: string, url: string): string {
+  if (!url) return esc(name);
+  const link = `<a href="${esc(url)}">${esc(url)}</a>`;
+  const hostname = new URL(url).hostname.replace(/^www\./, "");
+  return name === hostname ? link : `${esc(name)} · ${link}`;
+}
+
+const mineLine = (p: MineSite, i: number) => `${i}. ${watchedPageLink(p.name, p.url)}${p.paused ? " 🔕 stopped" : ""}`;
 
 export function menu(v: View): [string, Markup] {
   if (v.on)

@@ -1,6 +1,6 @@
 import { countLinks, fetchPage, looksJsPage, normalizeUrl, siteId, type Resolver } from "./net.ts";
 import { MAX_USER_PAGES, MAX_USER_SITES, Store } from "./store.ts";
-import { addScreen, btn, esc, kb, intro, menu, screen, STOPPED, STOPPED_KB, BACK, type View } from "./screens.ts";
+import { addScreen, btn, esc, kb, intro, menu, screen, watchedPageLink, STOPPED, STOPPED_KB, BACK, type View } from "./screens.ts";
 import type { Tg } from "./telegram.ts";
 
 export type Deps = { store: Store; tg: Tg; fetchImpl?: typeof fetch; resolve?: Resolver };
@@ -55,9 +55,10 @@ export async function addPage(d: Deps, chat: number, arg: string): Promise<strin
   }
   await d.store.addPage(chat, { id, url, name, pending }, name);
   await d.store.log("site_added", `${name} (${new URL(url).hostname})${pending ? " - pending" : ""}`, chat);
+  const added = `✅ <b>Added:</b> ${watchedPageLink(name, url)}`;
   if (pending)
-    return `✅ <b>Added:</b> ${esc(name)}\n⏳ ${esc(note)}. My checker will try within a few minutes and message you whether it works.\nOnly you can see this page. Send /sites to see your list.`;
-  return `✅ <b>Added:</b> ${esc(name)}\nI found ${found} links there now. My checker remembers them in its next check (within a few minutes). From then on I message you only when a <b>NEW</b> link appears (checked every minute).\nOnly you can see this page. Send /sites to see your list.`;
+    return `${added}\n⏳ ${esc(note)}. My checker will try within a few minutes and message you whether it works.\nOnly you can see this page. Send /sites to see your list.`;
+  return `${added}\nI found ${found} links there now. My checker remembers them in its next check (within a few minutes). From then on I message you only when a <b>NEW</b> link appears (checked every minute).\nOnly you can see this page. Send /sites to see your list.`;
 }
 
 export async function removePages(d: Deps, chat: number, arg: string): Promise<string> {
